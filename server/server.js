@@ -35,7 +35,14 @@ app.use((req, res, next) => {
   next();
 });
 
-// API Routes
+// API Routes (Ensure DB warm connection on serverless cold starts)
+app.use('/api', async (req, res, next) => {
+  try {
+    await connectDB();
+  } catch (_) {}
+  next();
+});
+
 app.use('/api/auth', authRoutes);
 app.use('/api/requests', requestRoutes);
 app.use('/api/offers', offerRoutes);
@@ -44,10 +51,20 @@ app.use('/api/executors', executorRoutes);
 app.use('/api/volunteer-centers', volunteerRoutes);
 app.use('/api/notifications', notificationRoutes);
 
-// Static assets (Local Leaflet library to guarantee 100% offline and zero CDN blockage)
+// Static assets (Serve server/static/leaflet first for standalone Vercel deploy, fallback to root node_modules)
+app.use('/static/leaflet', express.static(path.join(__dirname, 'static/leaflet')));
 app.use('/static/leaflet', express.static(path.join(__dirname, '../node_modules/leaflet/dist')));
 
-// Health check endpoint
+// Root & Health check endpoints
+app.get('/', (req, res) => {
+  res.json({
+    status: 'online',
+    app: 'Khadamat Backend API',
+    version: '1.0.0',
+    health: '/api/health',
+  });
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'online',
@@ -64,8 +81,12 @@ connectDB().then(() => {
   console.log('⚡ Running in resilient fallback mode (In-Memory Mock Store Active)');
 });
 
-// Start Server
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 Khadamat Backend API running on http://localhost:${PORT}`);
-  console.log(`📋 Health check available at: http://localhost:${PORT}/api/health`);
-});
+// Start local HTTP listener only outside Vercel serverless runtime
+if (!process.env.VERCEL) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🚀 Khadamat Backend API running on http://localhost:${PORT}`);
+    console.log(`📋 Health check available at: http://localhost:${PORT}/api/health`);
+  });
+}
+
+export default app;
