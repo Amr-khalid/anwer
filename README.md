@@ -88,3 +88,12 @@ Multimedia voice support spans `src/utils/audioPlayer.js`, `src/utils/whisperCli
 - **Off-Platform Safety Shield & On-Device Assistant**: Chat workflows and `src/ai/localAssistantBrain.js` detect off-platform contact evasion and assist with structured request drafting and smart category matching locally on-device.
 
 ---
+## Request Ownership & Visibility Controls
+
+- **Publisher Self-Bid Prevention**: `src/utils/requestOwnership.js` (`isUserOwnRequest`) compares all request owner identifiers (`requesterId`, `requester._id`, `requester.id`, normalized `requesterPhone`) against the authenticated user on Home, Map, Radar, Order Details, and `MakeOfferModal`, backed by server-side JWT + ID validation in `POST /api/offers`.
+- **Default Hidden Own Requests & Settings Toggles**: Managed by `src/context/PreferencesContext.js` and persisted locally:
+  - `showMyRequestsOnMap` (default `false`) controls whether your own published requests appear on Map pins, drawer lists, and available counters.
+  - `showMyRequestsInFeed` (default `false`) controls visibility across Home and Requests feeds.
+  - Users can toggle either preference anytime under **Profile -> Preferences**, while all published requests always remain accessible inside `OrderHistoryScreen`.
+
+---
