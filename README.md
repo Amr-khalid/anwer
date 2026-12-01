@@ -244,3 +244,24 @@ Reference template in `server/.env.example`:
 > Note: When none of `GROQ_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is set, `POST /api/requests/transcribe` responds cleanly with `{ "success": false, "configured": false }` and the web client transparently runs local in-browser **Whisper AI** (`Xenova/whisper-base`).
 
 ---
+## REST API Reference
+
+Base URL in local development: `http://localhost:5000/api`
+
+### Authentication & Users (`/api/auth`)
+- `POST /api/auth/register` — Register client or craftsman account
+- `POST /api/auth/login` — Authenticate and retrieve JWT + user profile
+- `GET /api/auth/me` — Fetch authenticated user profile
+- `PATCH /api/auth/profile` — Update profile details, avatar, and provider availability
+- `POST /api/auth/sos-contacts` — Add emergency SOS contact
+- `DELETE /api/auth/sos-contacts/:contactId` — Remove emergency SOS contact
+- `GET /api/auth/admin/craftsmen` — List craftsmen pending/reviewed approval status
+- `PATCH /api/auth/admin/craftsmen/:id/approval` — Approve or reject craftsman application
+- `GET /api/auth/admin/stats` — Retrieve platform administrative summary metrics
+
+### Requests (`/api/requests`)
+- `GET /api/requests` — Query requests with optional `category`, `status`, `urgency`, `search`, `lat`, `lng`, `radius`, `requesterPhone`, `requesterId`
+- `GET /api/requests/:id` — Fetch full request details including `voiceNote` audio payload and populated parties
+- `POST /api/requests` — Publish a new service/emergency request with coordinates, media, voice note & PIN
+- `PATCH /api/requests/:id` — Update request status, live executor route telemetry, or extracted `voiceTranscription`
+- `POST /api/requests/:id/rate` — Submit post-completion rating, review text, and optional tip
