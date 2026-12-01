@@ -60,3 +60,16 @@ The mapping layer (`src/components/common/RealMapView.js` and `src/screens/MapSc
 - **Multi-Provider Reverse Geocoding**: `src/services/geocodingService.js` resolves street-level Arabic/English addresses from the map pointer using a CORS-safe cascade (**Photon OpenStreetMap** -> **ArcGIS World Geocode** -> **BigDataCloud** -> local curated landmarks).
 
 ---
+## Voice Notes, Waveform & Whisper AI Transcription
+
+Multimedia voice support spans `src/utils/audioPlayer.js`, `src/utils/whisperClient.js`, `src/utils/mediaUtils.js`, and `src/components/common/VoiceWaveform.js`:
+
+- **Reliable Browser Playback**: Resolves WebM/Opus `Infinity` durations via `AudioContext.decodeAudioData`, provides 45ms progress ticks, smooth pause/resume, seek scrubbing, and live `AnalyserNode` frequency bands during both recording and playback.
+- **Directional RTL/LTR Waveform**: Correctly aligns progress fill and touch seeking in both Arabic and English layouts.
+- **Strictly Isolated Voice-to-Text**: Extracts spoken text strictly from the voice note itself (never substituting request descriptions or canned category templates).
+- **Hybrid AI Pipeline**:
+  1. Live `Web SpeechRecognition` with interim flushing on stop (`stopAndFlush`).
+  2. Optional server endpoint `POST /api/requests/transcribe` supporting `GROQ_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`.
+  3. Client-side **Whisper AI (`Xenova/whisper-base` quantized ONNX)** running inside an isolated browser Web Worker (`src/utils/whisperClient.js`) on 16kHz mono PCM decoded via Web Audio API, requiring zero external API keys.
+
+---
