@@ -97,3 +97,10 @@ Multimedia voice support spans `src/utils/audioPlayer.js`, `src/utils/whisperCli
   - Users can toggle either preference anytime under **Profile -> Preferences**, while all published requests always remain accessible inside `OrderHistoryScreen`.
 
 ---
+## Localization (AR/EN) & Theme Architecture
+
+- **Centralized i18n**: `src/context/LocalizationContext.js` + `src/locales/strings.js` expose `t(key)`, `locale`, `setLocale`, and `isRTL`.
+- **Dynamic Light & Dark Palettes**: `src/context/ThemeContext.js` and `src/theme/colors.js` drive semantic surface, border, typography, status, and map filter tokens across React Native components and the Leaflet WebView/iframe.
+- **Spacing & Typography Scales**: Defined centrally in `src/theme/spacing.js` (enforcing `minTouchTarget: 48`) and `src/theme/typography.js`.
+
+---
