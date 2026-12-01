@@ -164,3 +164,23 @@ All UI and architectural changes in this repository strictly adhere to `AGENTS.m
 ```
 
 ---
+## Screens & Shared UI Components
+
+### Navigation Screens (`src/screens/`)
+- `HomeScreen.js`: Executive dashboard featuring live coverage stats, mini radar map, service directory modal, Smart Assistant trigger, and dual-column live requests feed.
+- `MapScreen.js`: Full-screen interactive Leaflet radar with OSRM live routing, address autocomplete, nearby responder pins, and expandable live requests drawer.
+- `RequestEmergencyScreen.js`: Dedicated fast emergency category dispatch entry screen.
+- `RadarOffersScreen.js`: Filterable, searchable, sortable marketplace feed of active nearby requests.
+- `ActiveOrderScreen.js`: Live mission coordination screen with brief details, photo zoom viewer, voice transcript extractor, real-time chat, and completion triggers.
+- `OrderHistoryScreen.js`: Requester and executor hub to review published requests, incoming/submitted bids, accept/reject offers, and view ratings.
+- `MessagesScreen.js`: Inbox of order threads and direct conversations with search, soft archiving, and deletion.
+- `UserProfileScreen.js`: Account profile editor, craftsman verification/availability switch, theme & language controls, request visibility switches, and SOS contacts.
+- `VolunteerCentersScreen.js`: Directory of humanitarian relief and volunteer centers with registration support.
+
+### Key Shared Modals & Widgets (`src/components/common/`)
+- `CreateRequestModal.js`, `OrderDetailsModal.js`, `MakeOfferModal.js`, `CancelRequestModal.js`
+- `RealMapView.js`, `VoiceWaveform.js`, `ImageGalleryModal.js`, `SmartAssistantModal.js`
+- `AuthDropdownSheet.js`, `NotificationsModal.js`, `LiveToastBanner.js`, `SafetyModal.js`, `EmergencyHotlinesModal.js`
+- `CompletionModal.js`, `DigitalInvoiceModal.js`, `RatingModal.js`, `AdminApprovalModal.js`, `NavigationMenuModal.js`
+
+---
