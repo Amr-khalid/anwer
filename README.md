@@ -297,3 +297,29 @@ Base URL in local development: `http://localhost:5000/api`
 - `POST /api/requests/transcribe` — Optional server-side audio transcription endpoint accepting base64 `audioUri` and `locale`
 
 ---
+## Vercel Backend Deployment
+
+The repository supports deploying **only the Express backend** on Vercel using either:
+
+1. **Root Project Directory**: Configured via root `vercel.json`, routing all requests to `server/server.js` (`@vercel/node`) with `includeFiles: ["server/**"]`.
+2. **`server/` Root Directory**: Configured via `server/vercel.json` + `server/api/index.js` serverless handler.
+
+### Deployment Checklist
+- Set Root Directory in Vercel Project Settings to `server` (recommended) or `.`.
+- Configure Environment Variables in Vercel:
+  - `MONGODB_URI`
+  - `JWT_SECRET`
+  - Optional STT keys: `GROQ_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`
+- Static Leaflet assets under `server/static/leaflet` are bundled automatically so offline/local fallback tiles & assets continue resolving cleanly.
+
+### Quick Health & Bundle Checks
+
+```bash
+# Check Express API health
+curl http://localhost:5000/api/requests
+
+# Check Expo Web dev server
+curl -I http://localhost:8081
+```
+
+---
