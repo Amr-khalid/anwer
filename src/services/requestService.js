@@ -40,6 +40,19 @@ export const requestService = {
     return res.data;
   },
 
+  // Persist extracted voice transcript on an existing request
+  async updateVoiceTranscription(id, voiceTranscription) {
+    if (!id || !voiceTranscription) return null;
+    const res = await api.patch(`/requests/${id}`, { voiceTranscription });
+    return res.data;
+  },
+
+  // Optional server-side audio transcription (returns { configured: false } when falling back to local Whisper AI)
+  async transcribeAudio(audioUri, locale = 'ar') {
+    const res = await api.post('/requests/transcribe', { audioUri, locale }, { timeoutMs: 20000 });
+    return res;
+  },
+
   // Rate a completed request & executor
   async rateRequest(id, { rating, review, tip = 0 } = {}) {
     const res = await api.post(`/requests/${id}/rate`, { rating, review, tip });

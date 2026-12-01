@@ -181,7 +181,122 @@ const CURATED_LOCAL_PLACES = [
   },
 ];
 
+const joinUniqueParts = (parts, separator) => {
+  const seen = new Set();
+  const out = [];
+  for (const raw of parts) {
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    if (!val) continue;
+    const norm = val.toLowerCase();
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(val);
+    }
+  }
+  return out.join(separator);
+};
+
 class GeocodingService {
+  /**
+   * Resolve detailed real street/neighborhood/city address from map coordinates.
+   * Uses CORS-safe OpenStreetMap Photon -> ArcGIS -> BigDataCloud -> curated proximity fallback.
+   * @param {number} lat
+   * @param {number} lng
+   * @param {'ar'|'en'} locale
+   * @returns {Promise<string>}
+   */
+  async reverseGeocode(lat, lng, locale = 'ar') {
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return '';
+
+    const isEnglish = locale === 'en';
+    const sep = isEnglish ? ', ' : '، ';
+
+    // 1. Photon OpenStreetMap Reverse Geocoding (CORS * supported, street-accurate)
+    try {
+      const langParam = isEnglish ? '&lang=en' : '';
+      const url = `https://photon.komoot.io/reverse?lat=${numLat}&lon=${numLng}${langParam}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        const json = await res.json();
+        const props = json?.features?.[0]?.properties;
+        if (props) {
+          const streetWithNum =
+            props.street && props.housenumber
+              ? `${props.street} ${props.housenumber}`
+              : props.street || '';
+          const formatted = joinUniqueParts(
+            [
+              props.name,
+              streetWithNum,
+              props.district || props.locality || props.suburb,
+              props.city || props.town || props.county,
+              props.state,
+            ],
+            sep
+          );
+          if (formatted) return formatted;
+        }
+      }
+    } catch (_) {}
+
+    // 2. ArcGIS World Reverse Geocoding (CORS-enabled, detailed Arabic/English addresses)
+    try {
+      const langCode = isEnglish ? 'en' : 'ar';
+      const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=${numLng},${numLat}&langCode=${langCode}&f=pjson`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        const json = await res.json();
+        const addr = json?.address;
+        if (addr) {
+          const formatted = joinUniqueParts(
+            [
+              addr.Address || addr.PlaceName || addr.ShortLabel,
+              addr.Neighborhood || addr.District,
+              addr.City,
+              addr.Region,
+            ],
+            sep
+          );
+          if (formatted) return formatted;
+          if (addr.LongLabel) return addr.LongLabel;
+        }
+      }
+    } catch (_) {}
+
+    // 3. BigDataCloud Client Reverse Geocoding (CORS * fallback)
+    try {
+      const locLang = isEnglish ? 'en' : 'ar';
+      const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${numLat}&longitude=${numLng}&localityLanguage=${locLang}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        const json = await res.json();
+        const formatted = joinUniqueParts(
+          [json?.locality, json?.city, json?.principalSubdivision],
+          sep
+        );
+        if (formatted) return formatted;
+      }
+    } catch (_) {}
+
+    // 4. Local nearest curated landmark fallback (< 15 km) or clean coordinates
+    let nearest = null;
+    let minKm = Infinity;
+    for (const place of CURATED_LOCAL_PLACES) {
+      const d = parseFloat(calculateDistanceKm(numLat, numLng, place.lat, place.lng));
+      if (Number.isFinite(d) && d < minKm) {
+        minKm = d;
+        nearest = place;
+      }
+    }
+    if (nearest && minKm <= 15) {
+      return joinUniqueParts([nearest.title, nearest.subtitle], sep);
+    }
+
+    return `${numLat.toFixed(5)}, ${numLng.toFixed(5)}`;
+  }
+
   /**
    * Search addresses and streets using Photon OpenStreetMap API with local instant fallback
    * @param {string} query Search text

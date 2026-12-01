@@ -29,6 +29,13 @@ import { BottomTabBar } from '../components/common/BottomTabBar';
 import { EmergencyHotlinesModal } from '../components/common/EmergencyHotlinesModal';
 import { NavigationMenuModal } from '../components/common/NavigationMenuModal';
 import { CreateRequestModal } from '../components/common/CreateRequestModal';
+import { ImageGalleryModal } from '../components/common/ImageGalleryModal';
+import {
+  speakText,
+  stopSpeaking,
+  buildTitleAndDescriptionSpeech,
+  extractVoiceNoteText,
+} from '../utils/mediaUtils';
 import {
   ShieldAlert,
   Send,
@@ -49,6 +56,10 @@ import {
   ChevronDown,
   ChevronUp,
   CheckCheck,
+  Volume2,
+  VolumeX,
+  Maximize2,
+  Mic,
 } from 'lucide-react-native';
 import { subscribeRealtimeEvents } from '../components/common/LiveToastBanner';
 import { messageService } from '../services/messageService';
@@ -123,11 +134,33 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
   const [isChatOnlyMode, setIsChatOnlyMode] = useState(focusChat);
   const [chatDetailsExpanded, setChatDetailsExpanded] = useState(false);
   const [peerAvatarFailed, setPeerAvatarFailed] = useState(false);
+  const [isPlayingBriefTts, setIsPlayingBriefTts] = useState(false);
+  const [extractedBriefVoice, setExtractedBriefVoice] = useState('');
+  const [briefVoiceNotice, setBriefVoiceNotice] = useState('');
+  const [briefExtractProgress, setBriefExtractProgress] = useState('');
+  const [isExtractingBriefVoice, setIsExtractingBriefVoice] = useState(false);
+  const [briefGalleryVisible, setBriefGalleryVisible] = useState(false);
+  const [briefGalleryIndex, setBriefGalleryIndex] = useState(0);
 
   useEffect(() => {
     setIsChatOnlyMode(focusChat);
     setChatDetailsExpanded(false);
+    setExtractedBriefVoice('');
+    setBriefVoiceNotice('');
+    setBriefExtractProgress('');
+    setIsPlayingBriefTts(false);
+    try {
+      stopSpeaking();
+    } catch (_) {}
   }, [focusChat, fromToastAt, requestId]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        stopSpeaking();
+      } catch (_) {}
+    };
+  }, []);
   const [failedMsgAvatars, setFailedMsgAvatars] = useState({});
   const [isTyping, setIsTyping] = useState(false);
   const [livePopupMsg, setLivePopupMsg] = useState(null);
@@ -1281,10 +1314,66 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
                 { flexDirection: isRTL ? 'row-reverse' : 'row' },
               ]}
             >
-              <FileText size={17} color={colors.primaryDark} strokeWidth={2.2} />
-              <Text style={styles.executorDetailsTitle}>
-                {t('order.requestDetailsTitle')}
-              </Text>
+              <View
+                style={[
+                  styles.executorDetailsTitleWrap,
+                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                ]}
+              >
+                <FileText size={17} color={colors.primaryDark} strokeWidth={2.2} />
+                <Text style={styles.executorDetailsTitle}>
+                  {t('order.requestDetailsTitle')}
+                </Text>
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isPlayingBriefTts
+                    ? t('orderDetails.stopTts')
+                    : t('orderDetails.listenTts')
+                }
+                onPress={() => {
+                  if (isPlayingBriefTts) {
+                    stopSpeaking();
+                    setIsPlayingBriefTts(false);
+                    return;
+                  }
+                  const speech = buildTitleAndDescriptionSpeech(
+                    orderDetails.title || serviceName,
+                    orderDetails.description || '',
+                    t('orderDetails.ttsTitlePrefix'),
+                    t('orderDetails.ttsDescPrefix')
+                  );
+                  if (!speech.trim()) return;
+                  setIsPlayingBriefTts(true);
+                  speakText(speech, {
+                    onEnd: () => setIsPlayingBriefTts(false),
+                    onError: () => setIsPlayingBriefTts(false),
+                  });
+                }}
+                style={[
+                  styles.executorTtsBtn,
+                  isPlayingBriefTts && styles.executorTtsBtnActive,
+                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                ]}
+              >
+                {isPlayingBriefTts ? (
+                  <VolumeX size={13} color={colors.textInverse} strokeWidth={2.2} />
+                ) : (
+                  <Volume2 size={13} color={colors.primary} strokeWidth={2.2} />
+                )}
+                <Text
+                  style={[
+                    styles.executorTtsBtnText,
+                    isPlayingBriefTts && styles.executorTtsBtnTextActive,
+                  ]}
+                >
+                  {isPlayingBriefTts
+                    ? t('orderDetails.stopTts')
+                    : t('orderDetails.listenTts')}
+                </Text>
+              </Pressable>
             </View>
 
             {orderDetails.description ? (
@@ -1371,7 +1460,8 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
             ) : null}
 
             {(Array.isArray(orderDetails.images) && orderDetails.images.length > 0) ||
-            Boolean(orderDetails.voiceTranscription) ? (
+            Boolean(orderDetails.voiceTranscription) ||
+            Boolean(orderDetails.voiceNote) ? (
               <View style={styles.executorMediaSection}>
                 <Text
                   style={[
@@ -1381,16 +1471,116 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
                 >
                   {t('order.attachedMediaLabel')}
                 </Text>
-                {orderDetails.voiceTranscription ? (
-                  <View style={styles.executorVoiceBox}>
-                    <Text
+                {(orderDetails.voiceNote || orderDetails.voiceTranscription || extractedBriefVoice) ? (
+                  <View style={styles.executorVoiceWrap}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t('orderDetails.extractVoiceTextBtn')}
+                      disabled={isExtractingBriefVoice}
+                      onPress={async () => {
+                        if (isExtractingBriefVoice) return;
+                        setIsExtractingBriefVoice(true);
+                        setBriefVoiceNotice('');
+                        setBriefExtractProgress(t('orderDetails.extractingVoiceText'));
+                        try {
+                          const rawV = orderDetails.voiceNote;
+                          const audioSrc =
+                            typeof rawV === 'string'
+                              ? rawV
+                              : rawV?.audioUri || rawV?.url || rawV?.uri || '';
+                          const existingTxt =
+                            orderDetails.voiceTranscription ||
+                            rawV?.transcription ||
+                            rawV?.text ||
+                            '';
+                          const res = await extractVoiceNoteText({
+                            audioUri: audioSrc,
+                            existingTranscription: existingTxt,
+                            durationSec: Number(rawV?.duration) || 0,
+                            locale,
+                            onProgress: ({ stage, percent }) => {
+                              if (stage === 'loading') {
+                                setBriefExtractProgress(
+                                  percent > 0
+                                    ? `${t('orderDetails.voiceAiLoadingModel')} ${percent}%`
+                                    : t('orderDetails.voiceAiLoadingModel')
+                                );
+                              } else {
+                                setBriefExtractProgress(t('orderDetails.voiceAiAnalyzing'));
+                              }
+                            },
+                          });
+                          if (res?.text) {
+                            setExtractedBriefVoice(res.text);
+                            const ordId = orderDetails._id || orderDetails.id;
+                            if (ordId && res.text !== existingTxt) {
+                              setOrderDetails((prev) =>
+                                prev ? { ...prev, voiceTranscription: res.text } : prev
+                              );
+                              requestService
+                                .updateVoiceTranscription(String(ordId), res.text)
+                                .catch(() => {});
+                            }
+                          } else {
+                            setBriefVoiceNotice(
+                              res?.emptyReason === 'silent_audio'
+                                ? t('orderDetails.voiceSilentAudio')
+                                : t('orderDetails.noVoiceSpeechCaptured')
+                            );
+                          }
+                        } finally {
+                          setIsExtractingBriefVoice(false);
+                          setBriefExtractProgress('');
+                        }
+                      }}
                       style={[
-                        styles.executorVoiceText,
-                        { textAlign: isRTL ? 'right' : 'left' },
+                        styles.executorExtractVoiceBtn,
+                        Boolean(extractedBriefVoice) && styles.executorExtractVoiceBtnDone,
+                        { flexDirection: isRTL ? 'row-reverse' : 'row' },
                       ]}
                     >
-                      {orderDetails.voiceTranscription}
-                    </Text>
+                      <Mic
+                        size={13}
+                        color={extractedBriefVoice ? colors.status.success : colors.primary}
+                        strokeWidth={2.2}
+                      />
+                      <Text
+                        style={[
+                          styles.executorExtractVoiceText,
+                          Boolean(extractedBriefVoice) && styles.executorExtractVoiceTextDone,
+                        ]}
+                      >
+                        {isExtractingBriefVoice
+                          ? (briefExtractProgress || t('orderDetails.extractingVoiceText'))
+                          : extractedBriefVoice
+                          ? t('orderDetails.extractedVoiceBadge')
+                          : t('orderDetails.extractVoiceTextBtn')}
+                      </Text>
+                    </Pressable>
+
+                    {(extractedBriefVoice || orderDetails.voiceTranscription) ? (
+                      <View style={styles.executorVoiceBox}>
+                        <Text
+                          style={[
+                            styles.executorVoiceText,
+                            { textAlign: isRTL ? 'right' : 'left' },
+                          ]}
+                        >
+                          {extractedBriefVoice || orderDetails.voiceTranscription}
+                        </Text>
+                      </View>
+                    ) : briefVoiceNotice ? (
+                      <View style={styles.executorVoiceBox}>
+                        <Text
+                          style={[
+                            styles.executorVoiceNoticeText,
+                            { textAlign: isRTL ? 'right' : 'left' },
+                          ]}
+                        >
+                          {briefVoiceNotice}
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
                 ) : null}
                 {Array.isArray(orderDetails.images) && orderDetails.images.length > 0 ? (
@@ -1400,11 +1590,24 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
                     contentContainerStyle={styles.executorPhotosRow}
                   >
                     {orderDetails.images.map((imgUri, idx) => (
-                      <Image
+                      <Pressable
                         key={idx}
-                        source={{ uri: imgUri }}
-                        style={styles.executorPhotoThumb}
-                      />
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t('gallery.imageIndex')} ${idx + 1}`}
+                        onPress={() => {
+                          setBriefGalleryIndex(idx);
+                          setBriefGalleryVisible(true);
+                        }}
+                        style={styles.executorPhotoThumbWrap}
+                      >
+                        <Image
+                          source={{ uri: imgUri }}
+                          style={styles.executorPhotoThumb}
+                        />
+                        <View style={styles.executorPhotoZoomBadge}>
+                          <Maximize2 size={10} color={colors.textInverse} strokeWidth={2.2} />
+                        </View>
+                      </Pressable>
                     ))}
                   </ScrollView>
                 ) : null}
@@ -1863,6 +2066,13 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
           setInvoiceModalVisible(false);
           navigation.navigate('OrderHistory');
         }}
+      />
+
+      <ImageGalleryModal
+        visible={briefGalleryVisible}
+        images={Array.isArray(orderDetails?.images) ? orderDetails.images : []}
+        initialIndex={briefGalleryIndex}
+        onClose={() => setBriefGalleryVisible(false)}
       />
     </SafeAreaView>
   );
@@ -2617,7 +2827,38 @@ const createStyles = (colors) => StyleSheet.create({
   },
   executorDetailsHeader: {
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: spacing.xs,
+    flexWrap: 'wrap',
+  },
+  executorDetailsTitleWrap: {
+    alignItems: 'center',
+    gap: spacing.xs,
+    flex: 1,
+  },
+  executorTtsBtn: {
+    minHeight: 38,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.full,
+    backgroundColor: colors.primaryBg,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  executorTtsBtnActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primaryDark,
+  },
+  executorTtsBtnText: {
+    ...typography.caption,
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  executorTtsBtnTextActive: {
+    color: colors.textInverse,
   },
   executorDetailsTitle: {
     ...typography.bodyMedium,
@@ -2670,6 +2911,34 @@ const createStyles = (colors) => StyleSheet.create({
     gap: spacing.xs,
     marginTop: 2,
   },
+  executorVoiceWrap: {
+    gap: spacing.xs,
+  },
+  executorExtractVoiceBtn: {
+    alignSelf: 'flex-start',
+    minHeight: 40,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.full,
+    backgroundColor: colors.primaryBg,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  executorExtractVoiceBtnDone: {
+    backgroundColor: colors.status.successBg,
+    borderColor: colors.status.successBorder,
+  },
+  executorExtractVoiceText: {
+    ...typography.caption,
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  executorExtractVoiceTextDone: {
+    color: colors.status.success,
+  },
   executorVoiceBox: {
     backgroundColor: colors.surfaceSubtle,
     borderRadius: radius.md,
@@ -2682,9 +2951,21 @@ const createStyles = (colors) => StyleSheet.create({
     color: colors.textPrimary,
     lineHeight: 18,
   },
+  executorVoiceNoticeText: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    lineHeight: 18,
+  },
   executorPhotosRow: {
     gap: spacing.sm,
     paddingVertical: 4,
+  },
+  executorPhotoThumbWrap: {
+    position: 'relative',
+    width: 84,
+    height: 84,
+    borderRadius: radius.md,
+    overflow: 'hidden',
   },
   executorPhotoThumb: {
     width: 84,
@@ -2693,6 +2974,17 @@ const createStyles = (colors) => StyleSheet.create({
     backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  executorPhotoZoomBadge: {
+    position: 'absolute',
+    bottom: 4,
+    right: 4,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: colors.overlay,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   executorSectionSubTitle: {
     ...typography.caption,

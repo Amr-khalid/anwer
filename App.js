@@ -9,6 +9,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { LocalizationProvider } from './src/context/LocalizationContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
+import { PreferencesProvider } from './src/context/PreferencesContext';
 import { THEME_CONFIG } from './src/theme/colors';
 import { AuthProvider } from './src/context/AuthContext';
 import { AppNavigator, getInitialRoute } from './src/navigation/AppNavigator';
@@ -105,11 +106,13 @@ export default function App() {
       <SafeAreaProvider>
         <ThemeProvider>
           <LocalizationProvider>
-            <AuthProvider>
-              <NavigationWithDynamicTheme />
-              <LiveToastBanner navigationRef={navigationRef} />
-              <AuthDropdownSheet />
-            </AuthProvider>
+            <PreferencesProvider>
+              <AuthProvider>
+                <NavigationWithDynamicTheme />
+                <LiveToastBanner navigationRef={navigationRef} />
+                <AuthDropdownSheet />
+              </AuthProvider>
+            </PreferencesProvider>
           </LocalizationProvider>
         </ThemeProvider>
       </SafeAreaProvider>

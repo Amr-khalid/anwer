@@ -93,6 +93,107 @@ router.get('/', async (req, res) => {
   }
 });
 
+const parseAudioDataUri = (audioUri) => {
+  const raw = String(audioUri || '').trim();
+  const match = raw.match(/^data:(audio\/[a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,(.+)$/);
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase();
+  const ext = mimeType.includes('wav')
+    ? 'wav'
+    : mimeType.includes('mp4') || mimeType.includes('m4a')
+      ? 'm4a'
+      : mimeType.includes('mpeg') || mimeType.includes('mp3')
+        ? 'mp3'
+        : mimeType.includes('ogg')
+          ? 'ogg'
+          : 'webm';
+  return {
+    mimeType,
+    ext,
+    base64: match[2],
+    buffer: Buffer.from(match[2], 'base64'),
+  };
+};
+
+// POST /api/requests/transcribe - Optional server-side Whisper / Gemini audio transcription
+router.post('/transcribe', async (req, res) => {
+  try {
+    const { audioUri = '', locale = 'ar' } = req.body || {};
+    const parsed = parseAudioDataUri(audioUri);
+    if (!parsed || !parsed.buffer.length) {
+      return res.status(400).json({ success: false, error: 'Invalid audio payload' });
+    }
+
+    const langCode = locale === 'en' ? 'en' : 'ar';
+    const groqKey = process.env.GROQ_API_KEY;
+    const openaiKey = process.env.OPENAI_API_KEY;
+    const geminiKey = process.env.GEMINI_API_KEY;
+
+    // 1. Groq / OpenAI Whisper-compatible multipart endpoint
+    if (groqKey || openaiKey) {
+      const endpoint = groqKey
+        ? 'https://api.groq.com/openai/v1/audio/transcriptions'
+        : 'https://api.openai.com/v1/audio/transcriptions';
+      const apiKey = groqKey || openaiKey;
+      const model = groqKey ? 'whisper-large-v3-turbo' : 'whisper-1';
+
+      const form = new FormData();
+      form.append('file', new Blob([parsed.buffer], { type: parsed.mimeType }), `voice.${parsed.ext}`);
+      form.append('model', model);
+      form.append('language', langCode);
+
+      const aiRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+      });
+      if (aiRes.ok) {
+        const aiJson = await aiRes.json();
+        const text = String(aiJson?.text || '').trim();
+        if (text) {
+          return res.json({ success: true, text, provider: groqKey ? 'groq-whisper' : 'openai-whisper' });
+        }
+      }
+    }
+
+    // 2. Gemini Audio Transcription fallback
+    if (geminiKey) {
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const promptText =
+        langCode === 'en'
+          ? 'Transcribe the exact spoken words in this audio recording clearly and professionally without adding commentary.'
+          : 'فرّغ الكلام المنطوق في هذا التسجيل الصوتي بدقة واحترافية إلى نص عربي واضح بدون إضافة أي شرح أو تعليق خارجي.';
+
+      const gRes = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: promptText },
+                { inline_data: { mime_type: parsed.mimeType, data: parsed.base64 } },
+              ],
+            },
+          ],
+        }),
+      });
+      if (gRes.ok) {
+        const gJson = await gRes.json();
+        const text = String(gJson?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        if (text) {
+          return res.json({ success: true, text, provider: 'gemini' });
+        }
+      }
+    }
+
+    // No server cloud STT key configured -> client handles transcription locally via Browser Whisper AI
+    return res.json({ success: false, configured: false });
+  } catch (error) {
+    return res.json({ success: false, configured: false, error: error.message });
+  }
+});
+
 // GET /api/requests/:id
 router.get('/:id', async (req, res) => {
   try {

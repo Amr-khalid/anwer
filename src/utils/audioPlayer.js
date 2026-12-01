@@ -1,47 +1,97 @@
 // Centralized Audio Player & Recorder Service
-// Handles real audio playback and microphone voice recording across Web & Native
+// Handles real audio playback, live frequency analysis, and microphone recording across Web & Native
 import { Platform } from 'react-native';
+
+function readAnalyserBands(analyser, freqDataArray, numBars = 24) {
+  if (!analyser || !freqDataArray) return null;
+  try {
+    analyser.getByteFrequencyData(freqDataArray);
+    const binCount = freqDataArray.length;
+    const levels = [];
+    const step = binCount / numBars;
+    for (let i = 0; i < numBars; i++) {
+      const startIdx = Math.floor(i * step);
+      const endIdx = Math.min(binCount, Math.floor((i + 1) * step));
+      let sum = 0;
+      let count = 0;
+      for (let j = startIdx; j < endIdx; j++) {
+        sum += freqDataArray[j];
+        count++;
+      }
+      const avg = count > 0 ? sum / count : 0;
+      const normalized = Math.max(0.16, Math.min(1.0, 0.16 + (avg / 190) * 0.84));
+      levels.push(normalized);
+    }
+    return levels;
+  } catch (_) {
+    return null;
+  }
+}
+
+function dataUriToBlob(dataUri) {
+  if (!dataUri || typeof dataUri !== 'string' || !dataUri.startsWith('data:')) {
+    return null;
+  }
+  try {
+    const commaIdx = dataUri.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUri.slice(5, commaIdx);
+    const base64Data = dataUri.slice(commaIdx + 1);
+    const mimeType = header.split(';')[0] || 'audio/webm';
+    const binary = window.atob(base64Data);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+  } catch (_) {
+    return null;
+  }
+}
 
 class AudioService {
   constructor() {
     this.currentAudio = null;
+    this.activeUri = '';
+    this.activeObjectUrl = '';
     this.activeCallbacks = null;
+    this.resolvedDuration = 0;
+    this.progressTimer = null;
+
+    this.playbackContext = null;
+    this.playbackSource = null;
+    this.playbackAnalyser = null;
+    this.playbackFreqArray = null;
+
     this.mediaRecorder = null;
     this.audioStream = null;
+    this.audioContext = null;
+    this.analyser = null;
+    this.analyserSource = null;
+    this.freqDataArray = null;
     this.recordedChunks = [];
     this.recordStartTime = 0;
   }
 
-  /**
-   * Format seconds into mm:ss
-   * @param {number} sec
-   * @returns {string}
-   */
   formatDuration(sec) {
-    if (!sec || isNaN(sec) || sec < 0) return '00:00';
+    if (!sec || !Number.isFinite(sec) || sec < 0) return '00:00';
     const total = Math.floor(sec);
     const m = Math.floor(total / 60);
     const s = total % 60;
     return `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
   }
 
-  /**
-   * Check if audio recording is supported in current environment
-   */
   isRecordingSupported() {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       return Boolean(
         navigator?.mediaDevices?.getUserMedia &&
-        typeof window.MediaRecorder !== 'undefined'
+          typeof window.MediaRecorder !== 'undefined'
       );
     }
     return false;
   }
 
-  /**
-   * Start recording user voice from microphone
-   * @returns {Promise<boolean>}
-   */
   async startRecording() {
     if (Platform.OS !== 'web' || typeof window === 'undefined') {
       throw new Error('Audio recording only supported on Web in current build');
@@ -51,7 +101,7 @@ class AudioService {
       throw new Error('Microphone recording not supported by this browser');
     }
 
-    // Stop any existing recording
+    this.stop();
     await this.cancelRecording();
 
     try {
@@ -59,7 +109,6 @@ class AudioService {
       this.recordedChunks = [];
       this.recordStartTime = Date.now();
 
-      // Pick best supported mimeType
       let mimeType = 'audio/webm;codecs=opus';
       if (!MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
         if (MediaRecorder.isTypeSupported('audio/webm')) {
@@ -80,22 +129,20 @@ class AudioService {
         }
       };
 
-      this.mediaRecorder.start(200); // 200ms slice
+      this.mediaRecorder.start(150);
 
-      // Setup Web Audio AnalyserNode for live waveform frequency analysis
       try {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (AudioContextClass) {
           this.audioContext = new AudioContextClass();
           this.analyser = this.audioContext.createAnalyser();
           this.analyser.fftSize = 64;
-          this.analyser.smoothingTimeConstant = 0.65;
+          this.analyser.smoothingTimeConstant = 0.72;
           this.analyserSource = this.audioContext.createMediaStreamSource(this.audioStream);
           this.analyserSource.connect(this.analyser);
           this.freqDataArray = new Uint8Array(this.analyser.frequencyBinCount);
         }
-      } catch (analyserErr) {
-        // Fallback gracefully to algorithmic speech waveform if AudioContext is restricted
+      } catch (_) {
         this.analyser = null;
         this.audioContext = null;
       }
@@ -107,44 +154,14 @@ class AudioService {
     }
   }
 
-  /**
-   * Get normalized live frequency amplitudes for recording waveform bars
-   * @param {number} numBars
-   * @returns {number[] | null} Array of normalized heights (0.15 to 1.0)
-   */
   getLiveAudioLevels(numBars = 24) {
-    if (this.analyser && this.freqDataArray) {
-      try {
-        this.analyser.getByteFrequencyData(this.freqDataArray);
-        const binCount = this.freqDataArray.length;
-        const levels = [];
-        const step = binCount / numBars;
-        for (let i = 0; i < numBars; i++) {
-          const startIdx = Math.floor(i * step);
-          const endIdx = Math.min(binCount, Math.floor((i + 1) * step));
-          let sum = 0;
-          let count = 0;
-          for (let j = startIdx; j < endIdx; j++) {
-            sum += this.freqDataArray[j];
-            count++;
-          }
-          const avg = count > 0 ? sum / count : 0;
-          // Scale smoothly: baseline resting 0.15, max 1.0
-          const normalized = Math.max(0.15, Math.min(1.0, 0.15 + (avg / 200) * 0.85));
-          levels.push(normalized);
-        }
-        return levels;
-      } catch (e) {
-        return null;
-      }
-    }
-    return null;
+    return readAnalyserBands(this.analyser, this.freqDataArray, numBars);
   }
 
-  /**
-   * Stop recording and get the real audio as Base64 Data URI
-   * @returns {Promise<{ audioUri: string, duration: number }>}
-   */
+  getLivePlaybackLevels(numBars = 24) {
+    return readAnalyserBands(this.playbackAnalyser, this.playbackFreqArray, numBars);
+  }
+
   async stopRecording() {
     if (!this.mediaRecorder) {
       throw new Error('No active recording');
@@ -152,7 +169,6 @@ class AudioService {
 
     return new Promise((resolve, reject) => {
       const rec = this.mediaRecorder;
-      const stream = this.audioStream;
       const startTime = this.recordStartTime;
 
       rec.onstop = async () => {
@@ -161,7 +177,6 @@ class AudioService {
           const mimeType = rec.mimeType || 'audio/webm';
           const blob = new Blob(this.recordedChunks, { type: mimeType });
 
-          // Convert blob to Base64 Data URI
           const reader = new FileReader();
           reader.onloadend = () => {
             const audioUri = reader.result;
@@ -184,19 +199,20 @@ class AudioService {
         reject(err);
       };
 
-      // Stop recorder
+      try {
+        if (rec.state === 'recording' && typeof rec.requestData === 'function') {
+          rec.requestData();
+        }
+      } catch (_) {}
       rec.stop();
     });
   }
 
-  /**
-   * Cancel and discard recording
-   */
   cancelRecording() {
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       try {
         this.mediaRecorder.stop();
-      } catch (e) {}
+      } catch (_) {}
     }
     this.cleanupStream();
     this.recordedChunks = [];
@@ -206,127 +222,271 @@ class AudioService {
     if (this.analyserSource) {
       try {
         this.analyserSource.disconnect();
-      } catch (e) {}
+      } catch (_) {}
       this.analyserSource = null;
     }
-    if (this.analyser) {
-      this.analyser = null;
-    }
+    this.analyser = null;
+    this.freqDataArray = null;
     if (this.audioContext) {
       try {
         this.audioContext.close();
-      } catch (e) {}
+      } catch (_) {}
       this.audioContext = null;
     }
     if (this.audioStream) {
       try {
         this.audioStream.getTracks().forEach((track) => track.stop());
-      } catch (e) {}
+      } catch (_) {}
       this.audioStream = null;
     }
     this.mediaRecorder = null;
   }
 
-  /**
-   * Play real audio from URI (Base64 data URI, blob URL, or HTTP URL)
-   * @param {string} audioUri
-   * @param {object} callbacks { onProgress, onEnded, onError }
-   */
-  play(audioUri, callbacks = {}) {
-    this.stop(); // Stop any currently playing audio
+  cleanupPlaybackAnalyser() {
+    if (this.progressTimer) {
+      clearInterval(this.progressTimer);
+      this.progressTimer = null;
+    }
+    if (this.playbackSource) {
+      try {
+        this.playbackSource.disconnect();
+      } catch (_) {}
+      this.playbackSource = null;
+    }
+    this.playbackAnalyser = null;
+    this.playbackFreqArray = null;
+    if (this.playbackContext) {
+      try {
+        this.playbackContext.close();
+      } catch (_) {}
+      this.playbackContext = null;
+    }
+  }
 
+  isPausedFor(audioUri) {
+    return Boolean(
+      this.currentAudio &&
+        audioUri &&
+        this.activeUri === audioUri &&
+        this.currentAudio.paused &&
+        !this.currentAudio.ended
+    );
+  }
+
+  startProgressTicker() {
+    if (this.progressTimer) clearInterval(this.progressTimer);
+    this.progressTimer = setInterval(() => {
+      if (!this.currentAudio || this.currentAudio.paused) return;
+      const rawDur = this.currentAudio.duration;
+      const finiteDur =
+        Number.isFinite(rawDur) && rawDur > 0 ? rawDur : this.resolvedDuration || 0;
+      if (this.activeCallbacks?.onProgress) {
+        this.activeCallbacks.onProgress(this.currentAudio.currentTime || 0, finiteDur);
+      }
+    }, 45);
+  }
+
+  async resolveFiniteDuration(sourceUrl, blobOrNull) {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return 0;
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return 0;
+      const arrBuf = blobOrNull
+        ? await blobOrNull.arrayBuffer()
+        : await (await fetch(sourceUrl)).arrayBuffer();
+      const ctx = new AudioContextClass();
+      const decoded = await ctx.decodeAudioData(arrBuf);
+      const dur = decoded?.duration && Number.isFinite(decoded.duration) ? decoded.duration : 0;
+      try {
+        ctx.close();
+      } catch (_) {}
+      return dur;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  play(audioUri, callbacks = {}) {
     if (!audioUri) {
       if (callbacks.onError) callbacks.onError(new Error('No audio URI provided'));
       return;
     }
 
+    // Resume seamlessly if paused on the exact same recording
+    if (this.isPausedFor(audioUri)) {
+      this.activeCallbacks = callbacks;
+      this.resume();
+      return;
+    }
+
+    this.stop();
+
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.Audio) {
       try {
-        const audio = new window.Audio(audioUri);
+        const blob = dataUriToBlob(audioUri);
+        const playUrl = blob ? URL.createObjectURL(blob) : audioUri;
+        if (blob) {
+          this.activeObjectUrl = playUrl;
+        }
+
+        const audio = new window.Audio();
+        if (!playUrl.startsWith('blob:') && !playUrl.startsWith('data:')) {
+          audio.crossOrigin = 'anonymous';
+        }
+        audio.preload = 'auto';
+        audio.src = playUrl;
+
         this.currentAudio = audio;
+        this.activeUri = audioUri;
         this.activeCallbacks = callbacks;
+        this.resolvedDuration = Number(callbacks.fallbackDuration) || 0;
+
+        // Decode true duration for Chrome WebM MediaRecorder clips that report Infinity duration
+        this.resolveFiniteDuration(playUrl, blob).then((decodedDur) => {
+          if (this.currentAudio === audio && decodedDur > 0) {
+            this.resolvedDuration = decodedDur;
+            if (this.activeCallbacks?.onProgress) {
+              this.activeCallbacks.onProgress(audio.currentTime || 0, decodedDur);
+            }
+          }
+        });
+
+        audio.onloadedmetadata = () => {
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            this.resolvedDuration = audio.duration;
+          }
+          if (this.activeCallbacks?.onProgress) {
+            this.activeCallbacks.onProgress(audio.currentTime || 0, this.resolvedDuration || 0);
+          }
+        };
+
+        // Attach Web Audio AnalyserNode so playback waveform bars bounce cleanly to real audio
+        try {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          if (AudioContextClass) {
+            this.playbackContext = new AudioContextClass();
+            this.playbackAnalyser = this.playbackContext.createAnalyser();
+            this.playbackAnalyser.fftSize = 64;
+            this.playbackAnalyser.smoothingTimeConstant = 0.72;
+            this.playbackSource = this.playbackContext.createMediaElementSource(audio);
+            this.playbackSource.connect(this.playbackAnalyser);
+            this.playbackAnalyser.connect(this.playbackContext.destination);
+            this.playbackFreqArray = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
+          }
+        } catch (_) {
+          this.cleanupPlaybackAnalyser();
+        }
 
         audio.ontimeupdate = () => {
-          if (callbacks.onProgress) {
-            callbacks.onProgress(audio.currentTime, audio.duration || 0);
+          const rawDur = audio.duration;
+          const finiteDur =
+            Number.isFinite(rawDur) && rawDur > 0 ? rawDur : this.resolvedDuration || 0;
+          if (this.activeCallbacks?.onProgress) {
+            this.activeCallbacks.onProgress(audio.currentTime || 0, finiteDur);
           }
         };
 
         audio.onended = () => {
-          this.currentAudio = null;
-          if (callbacks.onEnded) callbacks.onEnded();
+          const cb = this.activeCallbacks?.onEnded;
+          this.stop();
+          if (cb) cb();
         };
 
         audio.onerror = (err) => {
-          this.currentAudio = null;
-          if (callbacks.onError) callbacks.onError(err);
+          const cb = this.activeCallbacks?.onError;
+          this.stop();
+          if (cb) cb(err);
         };
 
         const playPromise = audio.play();
         if (playPromise !== undefined) {
-          playPromise.catch((err) => {
-            this.currentAudio = null;
-            if (callbacks.onError) callbacks.onError(err);
-          });
+          playPromise
+            .then(() => {
+              if (this.playbackContext && this.playbackContext.state === 'suspended') {
+                this.playbackContext.resume().catch(() => {});
+              }
+              this.startProgressTicker();
+            })
+            .catch((err) => {
+              const cb = this.activeCallbacks?.onError;
+              this.stop();
+              if (cb) cb(err);
+            });
+        } else {
+          this.startProgressTicker();
         }
       } catch (err) {
-        this.currentAudio = null;
+        this.stop();
         if (callbacks.onError) callbacks.onError(err);
       }
     }
   }
 
-  /**
-   * Pause current playback
-   */
   pause() {
+    if (this.progressTimer) {
+      clearInterval(this.progressTimer);
+      this.progressTimer = null;
+    }
     if (this.currentAudio && typeof this.currentAudio.pause === 'function') {
-      this.currentAudio.pause();
-    }
-  }
-
-  /**
-   * Resume paused playback
-   */
-  resume() {
-    if (this.currentAudio && typeof this.currentAudio.play === 'function') {
-      this.currentAudio.play().catch(() => {});
-    }
-  }
-
-  /**
-   * Seek current playback to specific second
-   * @param {number} seconds
-   */
-  seek(seconds) {
-    if (this.currentAudio && !isNaN(seconds)) {
-      try {
-        const target = Math.max(0, Math.min(seconds, this.currentAudio.duration || seconds));
-        this.currentAudio.currentTime = target;
-      } catch (e) {}
-    }
-  }
-
-  /**
-   * Stop current playback and reset
-   */
-  stop() {
-    if (this.currentAudio) {
       try {
         this.currentAudio.pause();
+      } catch (_) {}
+    }
+  }
+
+  resume() {
+    if (this.currentAudio && typeof this.currentAudio.play === 'function') {
+      if (this.playbackContext && this.playbackContext.state === 'suspended') {
+        this.playbackContext.resume().catch(() => {});
+      }
+      this.currentAudio
+        .play()
+        .then(() => {
+          this.startProgressTicker();
+        })
+        .catch(() => {});
+    }
+  }
+
+  seek(seconds) {
+    if (this.currentAudio && Number.isFinite(seconds)) {
+      try {
+        const rawDur = this.currentAudio.duration;
+        const maxDur =
+          Number.isFinite(rawDur) && rawDur > 0 ? rawDur : this.resolvedDuration || seconds;
+        const target = Math.max(0, Math.min(seconds, maxDur));
+        this.currentAudio.currentTime = target;
+        if (this.activeCallbacks?.onProgress) {
+          this.activeCallbacks.onProgress(target, maxDur);
+        }
+      } catch (_) {}
+    }
+  }
+
+  stop() {
+    this.cleanupPlaybackAnalyser();
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.ontimeupdate = null;
+        this.currentAudio.onended = null;
+        this.currentAudio.onerror = null;
+        this.currentAudio.onloadedmetadata = null;
+        this.currentAudio.pause();
         this.currentAudio.currentTime = 0;
-      } catch (e) {}
+        this.currentAudio.src = '';
+      } catch (_) {}
       this.currentAudio = null;
     }
-    if (this.activeCallbacks?.onEnded) {
-      const cb = this.activeCallbacks.onEnded;
-      this.activeCallbacks = null;
-      cb();
-    } else {
-      this.activeCallbacks = null;
+    if (this.activeObjectUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+      try {
+        URL.revokeObjectURL(this.activeObjectUrl);
+      } catch (_) {}
+      this.activeObjectUrl = '';
     }
+    this.activeUri = '';
+    this.resolvedDuration = 0;
+    this.activeCallbacks = null;
   }
 }
 
 export const audioService = new AudioService();
-

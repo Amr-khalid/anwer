@@ -1,7 +1,7 @@
 // Professional 3-Step Request Publishing Flow (Matching Web Version mapapp)
 // Governed by AGENTS.md & GEMINI.md - 48dp Touch Targets, Zero Hardcoded Strings, Zero Emojis, Zero Raw Colors
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -38,6 +38,7 @@ import {
   stopSpeaking,
   startSpeechRecognition,
   getSmartTranscription,
+  extractVoiceNoteText,
 } from '../../utils/mediaUtils';
 import {
   X,
@@ -74,7 +75,30 @@ const iconWrapDim = 32;
 const switchTrackH = 24;
 const switchKnobDim = 20;
 const pinOffset = 28;
-const mapPreviewHeight = 190;
+const mapPreviewHeight = 220;
+const locateArrowBtnDim = 48;
+
+const calcDistanceMeters = (ptA, ptB) => {
+  if (!Array.isArray(ptA) || !Array.isArray(ptB)) return 0;
+  const R = 6371000;
+  const dLat = ((ptB[0] - ptA[0]) * Math.PI) / 180;
+  const dLng = ((ptB[1] - ptA[1]) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((ptA[0] * Math.PI) / 180) *
+      Math.cos((ptB[0] * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const calcBearingToTargetDeg = (fromCoords, toCoords) => {
+  if (!Array.isArray(fromCoords) || !Array.isArray(toCoords)) return 0;
+  const dLat = toCoords[0] - fromCoords[0];
+  const dLng = (toCoords[1] - fromCoords[1]) * Math.cos(((fromCoords[0] || 0) * Math.PI) / 180);
+  if (Math.abs(dLat) < 1e-7 && Math.abs(dLng) < 1e-7) return 0;
+  return (Math.atan2(dLng, dLat) * 180) / Math.PI;
+};
 
 const CATEGORIES_DATA = SERVICE_CATEGORIES.map((c) => ({
   id: c.id,
@@ -121,7 +145,9 @@ export const CreateRequestModal = ({
   const [attachedPhotos, setAttachedPhotos] = useState([]);
   const [isCompressing, setIsCompressing] = useState(false);
   const [voiceTranscription, setVoiceTranscription] = useState('');
+  const [isTranscribingVoice, setIsTranscribingVoice] = useState(false);
   const [recordedVoiceUri, setRecordedVoiceUri] = useState('');
+  const voiceExtractJobRef = useRef(0);
   const [recognitionInstance, setRecognitionInstance] = useState(null);
   const [isSpeakingDescription, setIsSpeakingDescription] = useState(false);
   const [isPlayingVoicePreview, setIsPlayingVoicePreview] = useState(false);
@@ -130,8 +156,15 @@ export const CreateRequestModal = ({
 
   // Step 2: Location
   const [coordinates, setCoordinates] = useState(initialLocation);
+  const [myGpsLocation, setMyGpsLocation] = useState(initialLocation);
+  const [flyToLocation, setFlyToLocation] = useState(null);
   const [addressName, setAddressName] = useState(t('defaultAddress'));
   const [gpsVerified, setGpsVerified] = useState(false);
+  const [isLocatingGps, setIsLocatingGps] = useState(false);
+  const [isResolvingAddress, setIsResolvingAddress] = useState(false);
+  const hasManualPinRef = useRef(false);
+  const reverseGeocodeTimerRef = useRef(null);
+  const geocodeRequestIdRef = useRef(0);
 
   // Step 3: Budget & Contact
   const [urgency, setUrgency] = useState('immediate');
@@ -183,18 +216,25 @@ export const CreateRequestModal = ({
 
   // Start audio recording
   const handleStartRecording = async () => {
+    voiceExtractJobRef.current += 1;
+    setIsTranscribingVoice(false);
     setIsRecording(true);
     setVoiceDuration(0);
     setRecordedVoiceUri('');
+    setVoiceTranscription('');
     try {
       await audioService.startRecording();
     } catch (err) {
       console.warn('Real microphone recording issue (fallback to STT):', err);
     }
-    const rec = startSpeechRecognition((transcript) => {
-      setDescription((prev) => (prev.trim() ? `${prev} ${transcript}` : transcript));
-      setVoiceTranscription((prev) => (prev.trim() ? `${prev} ${transcript}` : transcript));
-    });
+    const rec = startSpeechRecognition(
+      (fullTranscript) => {
+        setVoiceTranscription(fullTranscript);
+      },
+      null,
+      null,
+      { locale }
+    );
     setRecognitionInstance(rec);
   };
 
@@ -202,24 +242,59 @@ export const CreateRequestModal = ({
   const handleStopRecording = async () => {
     setIsRecording(false);
     setHasVoiceNote(true);
-    if (recognitionInstance) {
-      recognitionInstance.stop();
-      setRecognitionInstance(null);
+    const activeRec = recognitionInstance;
+    setRecognitionInstance(null);
+    const jobId = ++voiceExtractJobRef.current;
+
+    const flushSttPromise = activeRec?.stopAndFlush
+      ? activeRec.stopAndFlush(700)
+      : Promise.resolve(activeRec?.getTranscript ? activeRec.getTranscript() : '');
+
+    if (activeRec && !activeRec.stopAndFlush) {
+      activeRec.stop();
     }
+
     try {
-      const { audioUri, duration } = await audioService.stopRecording();
-      if (audioUri) setRecordedVoiceUri(audioUri);
-      if (duration) {
-        setVoiceDuration(duration);
-        setPreviewDuration(duration);
+      const [audioResult, flushedTranscript] = await Promise.all([
+        audioService.stopRecording().catch((err) => {
+          console.warn('Real audio recording stop issue:', err);
+          return {};
+        }),
+        flushSttPromise.catch(() => ''),
+      ]);
+
+      if (audioResult?.audioUri) setRecordedVoiceUri(audioResult.audioUri);
+      if (audioResult?.duration) {
+        setVoiceDuration(audioResult.duration);
+        setPreviewDuration(audioResult.duration);
+      }
+
+      const cleanLive = flushedTranscript ? flushedTranscript.trim() : '';
+      if (cleanLive) {
+        setVoiceTranscription(cleanLive);
+      } else if (audioResult?.audioUri) {
+        // Live STT did not capture words -> run real Whisper AI on the recorded audio itself
+        setIsTranscribingVoice(true);
+        extractVoiceNoteText({
+          audioUri: audioResult.audioUri,
+          durationSec: audioResult.duration || 0,
+          locale,
+        })
+          .then((res) => {
+            if (jobId !== voiceExtractJobRef.current) return;
+            if (res?.text) {
+              setVoiceTranscription(res.text);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (jobId === voiceExtractJobRef.current) {
+              setIsTranscribingVoice(false);
+            }
+          });
       }
     } catch (err) {
       console.warn('Real audio recording stop issue:', err);
-    }
-    if (!description.trim()) {
-      const smart = getSmartTranscription(category);
-      setDescription(smart);
-      setVoiceTranscription(smart);
     }
   };
 
@@ -238,6 +313,8 @@ export const CreateRequestModal = ({
 
   // Delete already recorded voice note
   const handleDeleteVoiceNote = () => {
+    voiceExtractJobRef.current += 1;
+    setIsTranscribingVoice(false);
     audioService.stop();
     audioService.cancelRecording();
     setHasVoiceNote(false);
@@ -280,16 +357,26 @@ export const CreateRequestModal = ({
 
   const handleToggleVoicePreview = () => {
     if (isPlayingVoicePreview) {
-      audioService.stop();
-      stopSpeaking();
+      const isRealFile = Boolean(
+        recordedVoiceUri &&
+          (recordedVoiceUri.startsWith('data:audio') ||
+            recordedVoiceUri.startsWith('http') ||
+            recordedVoiceUri.startsWith('blob:'))
+      );
+      if (isRealFile) {
+        audioService.pause();
+      } else {
+        stopSpeaking();
+      }
       setIsPlayingVoicePreview(false);
     } else {
       setIsPlayingVoicePreview(true);
       if (recordedVoiceUri && (recordedVoiceUri.startsWith('data:audio') || recordedVoiceUri.startsWith('http') || recordedVoiceUri.startsWith('blob:'))) {
         audioService.play(recordedVoiceUri, {
+          fallbackDuration: voiceDuration || previewDuration || 8,
           onProgress: (cur, dur) => {
             setPreviewCurrentTime(cur);
-            if (dur && dur > 0) setPreviewDuration(dur);
+            if (Number.isFinite(dur) && dur > 0) setPreviewDuration(dur);
           },
           onEnded: () => {
             setIsPlayingVoicePreview(false);
@@ -301,7 +388,7 @@ export const CreateRequestModal = ({
           },
         });
       } else {
-        const textToPlay = voiceTranscription || description || getSmartTranscription(category);
+        const textToPlay = voiceTranscription.trim() || t('publishRequest.voiceAttached');
         const estDuration = Math.max(4, Math.round(textToPlay.length / 8));
         setPreviewDuration(estDuration);
         speakText(textToPlay, {
@@ -394,34 +481,131 @@ export const CreateRequestModal = ({
     setAttachedPhotos((prev) => prev.filter((_, idx) => idx !== indexToRemove));
   };
 
-  const handleUseCurrentGps = () => {
-    const applyCoords = async (latVal, lngVal) => {
-      setCoordinates([latVal, lngVal]);
-      setGpsVerified(true);
-      try {
-        const rev = await geocodingService.reverseGeocode(latVal, lngVal);
-        setAddressName(rev || t('defaultAddress'));
-      } catch (_) {
+  const resolveAddressFromCoords = async (latVal, lngVal, fallbackToDefault = false) => {
+    const reqId = ++geocodeRequestIdRef.current;
+    setIsResolvingAddress(true);
+    try {
+      const rev = await geocodingService.reverseGeocode(latVal, lngVal, locale);
+      if (reqId !== geocodeRequestIdRef.current) return;
+      if (rev) {
+        setAddressName(rev);
+      } else if (fallbackToDefault) {
         setAddressName(t('defaultAddress'));
       }
-    };
+    } catch (_) {
+      if (reqId === geocodeRequestIdRef.current && fallbackToDefault) {
+        setAddressName(t('defaultAddress'));
+      }
+    } finally {
+      if (reqId === geocodeRequestIdRef.current) {
+        setIsResolvingAddress(false);
+      }
+    }
+  };
 
-    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
+  const applyResolvedCoords = async (latVal, lngVal, shouldFly = true) => {
+    const nextCoords = [latVal, lngVal];
+    setMyGpsLocation(nextCoords);
+    setCoordinates(nextCoords);
+    setGpsVerified(true);
+    setIsLocatingGps(false);
+    if (shouldFly) {
+      setFlyToLocation({ lat: latVal, lng: lngVal, zoom: 16, _ts: Date.now() });
+    }
+    await resolveAddressFromCoords(latVal, lngVal, true);
+  };
+
+  const handleUseCurrentGps = () => {
+    hasManualPinRef.current = false;
+    setIsLocatingGps(true);
+    const fallbackLat = Array.isArray(myGpsLocation) ? myGpsLocation[0] : initialLocation[0];
+    const fallbackLng = Array.isArray(myGpsLocation) ? myGpsLocation[1] : initialLocation[1];
+
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           if (pos?.coords) {
-            applyCoords(pos.coords.latitude, pos.coords.longitude);
+            applyResolvedCoords(pos.coords.latitude, pos.coords.longitude, true);
           } else {
-            applyCoords(31.1107, 30.9388);
+            applyResolvedCoords(fallbackLat, fallbackLng, true);
           }
         },
-        () => applyCoords(31.1107, 30.9388),
+        () => applyResolvedCoords(fallbackLat, fallbackLng, true),
         { enableHighAccuracy: true, timeout: 4500 }
       );
     } else {
-      applyCoords(31.1107, 30.9388);
+      applyResolvedCoords(fallbackLat, fallbackLng, true);
     }
   };
+
+  const handleMapCenterChange = (nextCoords) => {
+    if (!Array.isArray(nextCoords) || nextCoords.length !== 2) return;
+    const [nextLat, nextLng] = nextCoords;
+    if (
+      Math.abs(nextLat - coordinates[0]) < 0.000015 &&
+      Math.abs(nextLng - coordinates[1]) < 0.000015
+    ) {
+      return;
+    }
+    if (calcDistanceMeters(nextCoords, myGpsLocation) > 25) {
+      hasManualPinRef.current = true;
+    }
+    setCoordinates(nextCoords);
+    if (reverseGeocodeTimerRef.current) {
+      clearTimeout(reverseGeocodeTimerRef.current);
+    }
+    reverseGeocodeTimerRef.current = setTimeout(() => {
+      resolveAddressFromCoords(nextLat, nextLng, false);
+    }, 400);
+  };
+
+  // Auto-point map & arrow toward user's live GPS when entering Step 2
+  useEffect(() => {
+    if (!visible || step !== 2) return undefined;
+    if (!hasManualPinRef.current) {
+      handleUseCurrentGps();
+    }
+    let watchId = null;
+    if (typeof navigator !== 'undefined' && navigator.geolocation && navigator.geolocation.watchPosition) {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (!pos?.coords) return;
+          const livePt = [pos.coords.latitude, pos.coords.longitude];
+          setMyGpsLocation(livePt);
+          setGpsVerified(true);
+          if (!hasManualPinRef.current) {
+            const movedMeters = calcDistanceMeters(livePt, coordinates);
+            setCoordinates(livePt);
+            setFlyToLocation({ lat: livePt[0], lng: livePt[1], zoom: 16, _ts: Date.now() });
+            if (movedMeters > 15) {
+              resolveAddressFromCoords(livePt[0], livePt[1], false);
+            }
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 }
+      );
+    }
+    return () => {
+      if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation?.clearWatch) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+      if (reverseGeocodeTimerRef.current) {
+        clearTimeout(reverseGeocodeTimerRef.current);
+      }
+    };
+  }, [visible, step]);
+
+  const { distanceToMeMeters, isCenteredOnMe, arrowRotationDeg } = useMemo(() => {
+    const dist = calcDistanceMeters(coordinates, myGpsLocation);
+    const centered = dist <= 25;
+    const bearing = calcBearingToTargetDeg(coordinates, myGpsLocation);
+    return {
+      distanceToMeMeters: dist,
+      isCenteredOnMe: centered,
+      arrowRotationDeg: centered ? 0 : Math.round(bearing - 45),
+    };
+  }, [coordinates, myGpsLocation]);
 
   const handleSmartAnalyze = () => {
     const combined = `${title} ${description}`.trim();
@@ -491,11 +675,18 @@ export const CreateRequestModal = ({
         budgetMax: Number(budgetMax) || 250,
         requesterName: requesterName.trim() || 'طالب مساعدة',
         requesterPhone: requesterPhone.trim(),
+        requesterId: String(user?._id || user?.id || ''),
         requesterAvatar: user?.avatar || '',
         allowRoutePreviewBeforeOffer: allowRoutePreview,
         voiceNote: recordedVoiceUri
-          ? { audioUri: recordedVoiceUri, duration: voiceDuration }
-          : (hasVoiceNote ? { duration: voiceDuration } : null),
+          ? {
+              audioUri: recordedVoiceUri,
+              duration: voiceDuration,
+              transcription: voiceTranscription.trim(),
+            }
+          : (hasVoiceNote
+              ? { duration: voiceDuration, transcription: voiceTranscription.trim() }
+              : null),
         voiceTranscription: voiceTranscription.trim(),
         images: attachedPhotos,
       };
@@ -554,6 +745,12 @@ export const CreateRequestModal = ({
     setRecordedVoiceUri('');
     setVoiceTranscription('');
     setAttachedPhotos([]);
+    hasManualPinRef.current = false;
+    setCoordinates(initialLocation);
+    setMyGpsLocation(initialLocation);
+    setFlyToLocation(null);
+    setIsLocatingGps(false);
+    setIsResolvingAddress(false);
     setGpsVerified(false);
     setIsSubmitting(false);
   };
@@ -969,18 +1166,28 @@ export const CreateRequestModal = ({
                       onCancelRecording={handleCancelRecording}
                     />
                   ) : hasVoiceNote ? (
-                    <VoiceWaveform
-                      mode="playback"
-                      isPlaying={isPlayingVoicePreview}
-                      currentTime={previewCurrentTime}
-                      duration={previewDuration || voiceDuration || 6}
-                      onTogglePlay={handleToggleVoicePreview}
-                      onSeek={handleVoicePreviewSeek}
-                      onDelete={handleDeleteVoiceNote}
-                      onReRecord={handleReRecordVoice}
-                      title={t('publishRequest.voiceAttached')}
-                      transcription={voiceTranscription}
-                    />
+                    <View style={styles.voiceRecordedWrap}>
+                      <VoiceWaveform
+                        mode="playback"
+                        isPlaying={isPlayingVoicePreview}
+                        currentTime={previewCurrentTime}
+                        duration={previewDuration || voiceDuration || 6}
+                        onTogglePlay={handleToggleVoicePreview}
+                        onSeek={handleVoicePreviewSeek}
+                        onDelete={handleDeleteVoiceNote}
+                        onReRecord={handleReRecordVoice}
+                        title={t('publishRequest.voiceAttached')}
+                        transcription={voiceTranscription}
+                      />
+                      {isTranscribingVoice && !voiceTranscription ? (
+                        <View style={[styles.sttBadgeRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                          <ActivityIndicator size="small" color={colors.primary} />
+                          <Text style={styles.sttBadgeText}>
+                            {t('publishRequest.voiceSttConverting')}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                   ) : (
                     <Pressable
                       accessibilityRole="button"
@@ -1107,13 +1314,44 @@ export const CreateRequestModal = ({
                 {/* Interactive Map Preview */}
                 <View style={styles.mapContainer}>
                   <RealMapView
-                    userLocation={coordinates}
+                    userLocation={myGpsLocation}
+                    flyToLocation={flyToLocation}
+                    onCenterChange={handleMapCenterChange}
+                    zoom={16}
                     style={styles.realMapStyle}
                     mapLayer="natural"
                   />
                   <View style={styles.mapCenterPinBadge} pointerEvents="none">
                     <MapPin size={28} color={colors.brandPurple} strokeWidth={2.6} />
                   </View>
+
+                  {/* Floating Directional Arrow Button (points toward live "أنا" location & centers on tap) */}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('publishRequest.pointToMyLocation')}
+                    onPress={handleUseCurrentGps}
+                    style={({ pressed }) => [
+                      styles.mapLocateArrowBtn,
+                      isRTL ? styles.mapLocateArrowLeft : styles.mapLocateArrowRight,
+                      gpsVerified && isCenteredOnMe && styles.mapLocateArrowBtnActive,
+                      pressed && styles.pressableActive,
+                    ]}
+                  >
+                    {isLocatingGps ? (
+                      <ActivityIndicator size="small" color={colors.brandPurple} />
+                    ) : (
+                      <Navigation
+                        size={20}
+                        color={
+                          gpsVerified && isCenteredOnMe
+                            ? colors.status.success
+                            : colors.brandPurple
+                        }
+                        strokeWidth={2.5}
+                        style={{ transform: [{ rotate: `${arrowRotationDeg}deg` }] }}
+                      />
+                    )}
+                  </Pressable>
                 </View>
 
                 {/* Quick GPS Trigger */}
@@ -1123,35 +1361,52 @@ export const CreateRequestModal = ({
                   onPress={handleUseCurrentGps}
                   style={({ pressed }) => [
                     styles.gpsButton,
-                    gpsVerified && styles.gpsButtonVerified,
+                    gpsVerified && isCenteredOnMe && styles.gpsButtonVerified,
                     pressed && styles.pressableActive,
                   ]}
                 >
-                  <Zap
+                  <Navigation
                     size={18}
-                    color={gpsVerified ? colors.status.success : colors.brandPurple}
-                    strokeWidth={2.2}
+                    color={
+                      gpsVerified && isCenteredOnMe
+                        ? colors.status.success
+                        : colors.brandPurple
+                    }
+                    strokeWidth={2.3}
+                    style={{ transform: [{ rotate: `${arrowRotationDeg}deg` }] }}
                   />
                   <Text
                     style={[
                       styles.gpsButtonText,
-                      gpsVerified && styles.gpsButtonTextVerified,
+                      gpsVerified && isCenteredOnMe && styles.gpsButtonTextVerified,
                     ]}
                   >
-                    {gpsVerified
+                    {gpsVerified && isCenteredOnMe
                       ? t('publishRequest.gpsDetected')
-                      : t('publishRequest.useCurrentGps')}
+                      : !isCenteredOnMe && distanceToMeMeters > 25
+                        ? t('publishRequest.pointToMyLocation')
+                        : t('publishRequest.useCurrentGps')}
                   </Text>
-                  {gpsVerified ? (
+                  {gpsVerified && isCenteredOnMe ? (
                     <Check size={18} color={colors.status.success} strokeWidth={2.4} />
                   ) : null}
                 </Pressable>
 
                 {/* Detailed Address Input */}
                 <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>
-                    {t('publishRequest.addressLabel')}
-                  </Text>
+                  <View style={styles.addressLabelRow}>
+                    <Text style={styles.inputLabel}>
+                      {t('publishRequest.addressLabel')}
+                    </Text>
+                    {isResolvingAddress ? (
+                      <View style={styles.addressResolvingBadge}>
+                        <ActivityIndicator size="small" color={colors.brandPurple} />
+                        <Text style={styles.addressResolvingText}>
+                          {t('publishRequest.resolvingAddress')}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
                   <TextInput
                     style={[styles.textInput, styles.addressInput]}
                     placeholder={t('publishRequest.addressPlaceholder')}
@@ -1793,8 +2048,8 @@ const createStyles = (colors) => StyleSheet.create({
     position: 'absolute',
     top: 2,
     right: 2,
-    width: spacing.minTouchTarget,
-    height: spacing.minTouchTarget,
+    width: 18,
+    height: 18,
     borderRadius: spacing.minTouchTarget / 2,
     backgroundColor: colors.status.emergency,
     alignItems: 'center',
@@ -1850,9 +2105,29 @@ const createStyles = (colors) => StyleSheet.create({
     minHeight: 64,
     textAlignVertical: 'top',
   },
+  addressLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  addressResolvingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  addressResolvingText: {
+    ...typography.overline,
+    color: colors.brandPurple,
+    fontWeight: '700',
+  },
   voiceSectionContainer: {
     width: '100%',
     marginTop: spacing.xs,
+  },
+  voiceRecordedWrap: {
+    gap: spacing.xs,
   },
   mediaRow: {
     marginTop: spacing.xs,
@@ -1902,6 +2177,33 @@ const createStyles = (colors) => StyleSheet.create({
     marginTop: -pinOffset,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  mapLocateArrowBtn: {
+    position: 'absolute',
+    bottom: spacing.sm,
+    width: locateArrowBtnDim,
+    height: locateArrowBtnDim,
+    borderRadius: radius.full,
+    backgroundColor: colors.surface,
+    borderWidth: 1.5,
+    borderColor: colors.brandPurpleBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: colors.shadowDark,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  mapLocateArrowLeft: {
+    left: spacing.sm,
+  },
+  mapLocateArrowRight: {
+    right: spacing.sm,
+  },
+  mapLocateArrowBtnActive: {
+    backgroundColor: colors.status.successBg,
+    borderColor: colors.status.successBorder,
   },
   gpsButton: {
     flexDirection: 'row',

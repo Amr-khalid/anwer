@@ -1,10 +1,24 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import { connectDB } from '../lib/db.js';
 import OfferModel from '../models/Offer.js';
 import RequestModel from '../models/Request.js';
 import UserModel from '../models/User.js';
-import { getMockOffersForRequest, addMockOffer } from '../lib/mockStore.js';
+import { getMockOffersForRequest, addMockOffer, getMockRequestById } from '../lib/mockStore.js';
 import { createNotificationSafe, broadcastRealtimeEvent } from './notificationRoutes.js';
+
+const JWT_SECRET = process.env.JWT_SECRET || 'munafizeen_super_secure_secret_key_2026_jwt';
+
+function extractAuthUserId(req) {
+  try {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
+      return decoded?.id ? String(decoded.id).trim() : null;
+    }
+  } catch (_) {}
+  return null;
+}
 
 async function computeServerOsrmRoute(originLat, originLng, destLat, destLng, travelMode = 'driving') {
   if (
@@ -144,6 +158,43 @@ router.post('/', async (req, res) => {
 
     if (!requestId || !price) {
       return res.status(400).json({ success: false, error: 'معرف الطلب والسعر مطلوبان' });
+    }
+
+    const normPhone = (p) => String(p || '').replace(/[\s\-()+]/g, '').trim();
+    let targetReqCheck = null;
+    if (/^[0-9a-fA-F]{24}$/.test(String(requestId))) {
+      try {
+        await connectDB();
+        targetReqCheck = await RequestModel.findById(requestId)
+          .select('requester requesterId requesterPhone')
+          .lean();
+      } catch (_) {}
+    }
+    if (!targetReqCheck) {
+      targetReqCheck = getMockRequestById(requestId);
+    }
+    if (targetReqCheck) {
+      const ownerIds = [
+        targetReqCheck.requesterId,
+        targetReqCheck.requester?._id,
+        typeof targetReqCheck.requester === 'string' || typeof targetReqCheck.requester === 'object'
+          ? String(targetReqCheck.requester?._id || targetReqCheck.requester || '')
+          : '',
+      ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      const authUserId = extractAuthUserId(req);
+      const bidderIds = [authUserId, executorId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      const ownerPhone = normPhone(targetReqCheck.requesterPhone);
+      const bidPhone = normPhone(executorPhone);
+
+      const sameUserById = bidderIds.some((uid) => ownerIds.includes(uid));
+      const sameUserByPhone = Boolean(bidPhone && ownerPhone && bidPhone === ownerPhone);
+      if (sameUserById || sameUserByPhone) {
+        return res.status(400).json({ success: false, error: 'لا يمكنك تقديم عرض على طلب قمت بنشره بنفسك' });
+      }
     }
 
     const newOffer = {

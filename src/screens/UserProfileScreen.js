@@ -23,6 +23,7 @@ import { spacing, radius } from '../theme/spacing';
 import { typography } from '../theme/typography';
 import { useLocalization } from '../context/LocalizationContext';
 import { useAuth } from '../context/AuthContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { Header } from '../components/common/Header';
 import { BottomTabBar } from '../components/common/BottomTabBar';
 import { SafetyModal } from '../components/common/SafetyModal';
@@ -75,6 +76,12 @@ export const UserProfileScreen = ({ navigation }) => {
   const { t, isRTL, locale, setLocale } = useLocalization();
   const { user, isAuthenticated, logout, showAuthModal, requireAuth, updateUser } = useAuth();
   const { colors: themeColors, isDark, toggleTheme, setThemeMode } = useTheme();
+  const {
+    showMyRequestsOnMap,
+    showMyRequestsInFeed,
+    setShowMyRequestsOnMap,
+    setShowMyRequestsInFeed,
+  } = usePreferences();
   const currentColors = themeColors || defaultColors;
   const styles = useMemo(() => createStyles(currentColors), [currentColors]);
 
@@ -777,6 +784,71 @@ export const UserProfileScreen = ({ navigation }) => {
                     <Check size={14} color={currentColors.primary} strokeWidth={2.6} />
                   ) : null}
                 </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.prefDivider} />
+
+            {/* Published Requests Visibility Controls (Map & Feed) */}
+            <View style={styles.prefBlock}>
+              <View style={[styles.prefHeaderRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={styles.groupIconCircle}>
+                  <MapPin size={18} color={currentColors.primary} strokeWidth={2.2} />
+                </View>
+                <View style={[styles.groupTextCol, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
+                  <Text style={[styles.groupItemTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                    {t('profile.ownRequestsVisibilityLabel')}
+                  </Text>
+                  <Text style={[styles.groupItemSubtitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                    {t('profile.ownRequestsVisibilitySubtitle')}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={[styles.prefToggleRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={[styles.prefToggleTextCol, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
+                  <Text style={[styles.prefToggleTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                    {t('profile.showMyRequestsOnMapLabel')}
+                  </Text>
+                  <Text style={[styles.prefToggleHint, { textAlign: isRTL ? 'right' : 'left' }]}>
+                    {t('profile.showMyRequestsOnMapHint')}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={t('profile.showMyRequestsOnMapLabel')}
+                  value={showMyRequestsOnMap}
+                  onValueChange={setShowMyRequestsOnMap}
+                  trackColor={{
+                    false: currentColors.border,
+                    true: currentColors.primaryLight || currentColors.primary,
+                  }}
+                  thumbColor={
+                    showMyRequestsOnMap ? currentColors.primary : currentColors.surface
+                  }
+                />
+              </View>
+
+              <View style={[styles.prefToggleRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                <View style={[styles.prefToggleTextCol, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
+                  <Text style={[styles.prefToggleTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                    {t('profile.showMyRequestsInFeedLabel')}
+                  </Text>
+                  <Text style={[styles.prefToggleHint, { textAlign: isRTL ? 'right' : 'left' }]}>
+                    {t('profile.showMyRequestsInFeedHint')}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={t('profile.showMyRequestsInFeedLabel')}
+                  value={showMyRequestsInFeed}
+                  onValueChange={setShowMyRequestsInFeed}
+                  trackColor={{
+                    false: currentColors.border,
+                    true: currentColors.primaryLight || currentColors.primary,
+                  }}
+                  thumbColor={
+                    showMyRequestsInFeed ? currentColors.primary : currentColors.surface
+                  }
+                />
               </View>
             </View>
           </View>
@@ -1907,6 +1979,32 @@ const createStyles = (colors) =>
     prefDivider: {
       height: 1,
       backgroundColor: colors.border,
+    },
+    prefToggleRow: {
+      minHeight: spacing.minTouchTarget,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
+      backgroundColor: colors.surfaceSecondary,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+    },
+    prefToggleTextCol: {
+      flex: 1,
+      gap: 2,
+    },
+    prefToggleTitle: {
+      ...typography.body2,
+      color: colors.textPrimary,
+      fontWeight: '700',
+    },
+    prefToggleHint: {
+      ...typography.caption,
+      color: colors.textSecondary,
     },
     segmentedTray: {
       backgroundColor: colors.surfaceSecondary,

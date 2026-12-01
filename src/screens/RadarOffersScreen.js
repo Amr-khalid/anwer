@@ -18,6 +18,7 @@ import { typography } from '../theme/typography';
 import { useTheme } from '../context/ThemeContext';
 import { useLocalization } from '../context/LocalizationContext';
 import { useAuth } from '../context/AuthContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { Header } from '../components/common/Header';
 import { BottomTabBar } from '../components/common/BottomTabBar';
 import { MakeOfferModal } from '../components/common/MakeOfferModal';
@@ -28,35 +29,24 @@ import { requestService } from '../services/requestService';
 import { offerService } from '../services/offerService';
 import { subscribeRealtimeEvents } from '../components/common/LiveToastBanner';
 import {
+  extractRequesterId,
+  extractRequesterPhone,
+  isUserOwnRequest,
+} from '../utils/requestOwnership';
+import {
   SERVICE_CATEGORIES,
   matchesRequestCategory,
 } from '../constants/serviceCatalog';
 import {
   Search,
-  SlidersHorizontal,
-  Car,
-  Bike,
-  Footprints,
   Clock,
   MapPin,
-  ShieldCheck,
   Check,
-  Zap,
-  Wrench,
-  Truck,
-  Package,
-  Activity,
-  ShoppingBag,
+  X,
   Layers,
-  ChevronRight,
-  ChevronLeft,
-  DollarSign,
   Camera,
   Mic,
 } from 'lucide-react-native';
-
-const speedBtnDim = 48;
-const catIconDim = 32;
 
 const CATEGORIES_TABS = [
   { id: 'all', labelKey: 'marketplace.allCategories', icon: Layers },
@@ -67,23 +57,17 @@ const CATEGORIES_TABS = [
   })),
 ];
 
-const SPEED_MODES = [
-  { id: 'driving', labelKey: 'marketplace.speedDriving', icon: Car, factor: 1.0 },
-  { id: 'biking', labelKey: 'marketplace.speedBiking', icon: Bike, factor: 2.2 },
-  { id: 'walking', labelKey: 'marketplace.speedWalking', icon: Footprints, factor: 4.5 },
-];
-
 export const RadarOffersScreen = ({ navigation }) => {
   const { colors: themeColors } = useTheme();
   const colors = themeColors || defaultColors;
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { t, isRTL } = useLocalization();
   const { user, requireAuth } = useAuth();
+  const { showMyRequestsInFeed } = usePreferences();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
   const [sortBy, setSortBy] = useState('nearest'); // 'nearest' | 'reward' | 'urgent' | 'newest'
-  const [travelMode, setTravelMode] = useState('driving');
   const [loading, setLoading] = useState(false);
 
   // Modals state
@@ -149,6 +133,7 @@ export const RadarOffersScreen = ({ navigation }) => {
               ...item,
               myOfferStatus: isAcceptedByMe ? 'accepted' : bid?.status || null,
               isAcceptedByMe,
+              isOwnRequest: isUserOwnRequest(item, user),
             };
           });
           setRequestsList(enriched);
@@ -178,14 +163,12 @@ export const RadarOffersScreen = ({ navigation }) => {
     };
   }, [user?._id, user?.id, user?.phone]);
 
-  const speedFactor = useMemo(() => {
-    const s = SPEED_MODES.find((m) => m.id === travelMode);
-    return s ? s.factor : 1.0;
-  }, [travelMode]);
-
   // Filtering and Sorting (completed/cancelled requests disappear from active feed)
   const filteredAndSorted = useMemo(() => {
     let result = requestsList.filter((item) => {
+      if (!showMyRequestsInFeed && isUserOwnRequest(item, user)) {
+        return false;
+      }
       if (
         item.status === 'completed' ||
         item.status === 'done' ||
@@ -228,9 +211,10 @@ export const RadarOffersScreen = ({ navigation }) => {
     });
 
     return result;
-  }, [requestsList, activeCategory, searchQuery, sortBy, t]);
+  }, [requestsList, activeCategory, searchQuery, sortBy, showMyRequestsInFeed, user, t]);
 
   const handleOpenMakeOffer = (req) => {
+    if (isUserOwnRequest(req, user)) return;
     requireAuth(() => {
       if (user?.role === 'craftsman' && user?.accountStatus === 'pending_approval') {
         alert(t('auth.pendingApprovalNote'));
@@ -252,10 +236,13 @@ export const RadarOffersScreen = ({ navigation }) => {
       date: req.createdAt ? new Date(req.createdAt).toLocaleDateString('ar-EG') : 'اليوم · الآن',
       helperName: req.requesterName || req.requester?.name || 'طالب مساعدة',
       helperAvatar: req.requesterAvatar || req.requester?.avatar || '',
+      requesterId: extractRequesterId(req),
+      requesterPhone: extractRequesterPhone(req),
+      isOwnRequest: Boolean(req.isOwnRequest),
       rating: '5.0',
       price: `${req.budget?.min || 100} - ${req.budget?.max || 250}`,
       distanceKm: `${req.baseDistKm || 1.4}`,
-      durationMin: `${Math.round((req.baseDistKm || 1.4) * 3 * speedFactor)}`,
+      durationMin: `${Math.max(4, Math.round((req.baseDistKm || 1.4) * 3.5))}`,
       address: req.addressName || req.location?.addressName || t('defaultAddress'),
       securityPin: req.securityPin || '4821',
       notes: req.description || t('orderDetails.defaultNotes'),
@@ -287,8 +274,9 @@ export const RadarOffersScreen = ({ navigation }) => {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Search Bar */}
-        <View style={styles.searchRow}>
+        {/* Search & Filter Control Deck */}
+        <View style={styles.filterPanel}>
+          {/* Search Bar */}
           <View style={[styles.searchWrap, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <Search size={18} color={colors.textSecondary} strokeWidth={2.2} />
             <TextInput
@@ -299,147 +287,111 @@ export const RadarOffersScreen = ({ navigation }) => {
               onChangeText={setSearchQuery}
               textAlign={isRTL ? 'right' : 'left'}
             />
+            {searchQuery.trim() ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('common.close')}
+                onPress={() => setSearchQuery('')}
+                style={({ pressed }) => [styles.clearSearchBtn, pressed && styles.btnPressed]}
+              >
+                <X size={16} color={colors.textSecondary} strokeWidth={2.2} />
+              </Pressable>
+            ) : null}
           </View>
-        </View>
 
-        {/* Travel Mode Speed Selector */}
-        <View style={[styles.speedModesRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {SPEED_MODES.map((mode) => {
-            const isSelected = travelMode === mode.id;
-            const IconComp = mode.icon;
-            return (
-              <Pressable
-                key={mode.id}
-                accessibilityRole="button"
-                accessibilityLabel={t(mode.labelKey)}
-                accessibilityState={{ selected: isSelected }}
-                onPress={() => setTravelMode(mode.id)}
-                style={[
-                  styles.speedModeBtn,
-                  isSelected && styles.speedModeBtnSelected,
-                ]}
-              >
-                <IconComp
-                  size={18}
-                  color={isSelected ? colors.textInverse : colors.textSecondary}
-                  strokeWidth={2.4}
-                />
-                <Text
-                  style={[
-                    styles.speedModeLabel,
-                    isSelected && styles.speedModeLabelSelected,
+          {/* Category Filter Chips Horizontal */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={[
+              styles.catChipsContainer,
+              { flexDirection: isRTL ? 'row-reverse' : 'row' },
+            ]}
+          >
+            {CATEGORIES_TABS.map((cat) => {
+              const isSelected = activeCategory === cat.id;
+              const IconComp = cat.icon;
+              return (
+                <Pressable
+                  key={cat.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={t(cat.labelKey)}
+                  accessibilityState={{ selected: isSelected }}
+                  onPress={() => setActiveCategory(cat.id)}
+                  style={({ pressed }) => [
+                    styles.catChip,
+                    { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                    isSelected && styles.catChipSelected,
+                    pressed && styles.btnPressed,
                   ]}
                 >
-                  {t(mode.labelKey)}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+                  <IconComp
+                    size={18}
+                    color={isSelected ? colors.primary : colors.textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.catChipText,
+                      isSelected && styles.catChipTextSelected,
+                    ]}
+                  >
+                    {t(cat.labelKey)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
 
-        {/* Category Filter Chips Horizontal */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.catChipsContainer}
-        >
-          {CATEGORIES_TABS.map((cat) => {
-            const isSelected = activeCategory === cat.id;
-            const IconComp = cat.icon;
-            return (
-              <Pressable
-                key={cat.id}
-                accessibilityRole="button"
-                accessibilityLabel={t(cat.labelKey)}
-                accessibilityState={{ selected: isSelected }}
-                onPress={() => setActiveCategory(cat.id)}
-                style={[
-                  styles.catChip,
-                  isSelected && styles.catChipSelected,
-                ]}
-              >
-                <IconComp
-                  size={20}
-                  color={isSelected ? colors.primary : colors.textSecondary}
-                />
-                <Text
-                  style={[
-                    styles.catChipText,
-                    isSelected && styles.catChipTextSelected,
+          {/* Segmented Sorting Control + Available Count */}
+          <View style={[styles.sortSegmentedTray, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            {[
+              { id: 'nearest', labelKey: 'marketplace.sortNearest' },
+              { id: 'reward', labelKey: 'marketplace.sortReward' },
+              { id: 'urgent', labelKey: 'marketplace.sortUrgent' },
+            ].map((opt) => {
+              const isActive = sortBy === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={t(opt.labelKey)}
+                  accessibilityState={{ selected: isActive }}
+                  onPress={() => setSortBy(opt.id)}
+                  style={({ pressed }) => [
+                    styles.sortSegmentBtn,
+                    isActive && styles.sortSegmentBtnActive,
+                    pressed && styles.btnPressed,
                   ]}
                 >
-                  {t(cat.labelKey)}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.sortSegmentText,
+                      isActive && styles.sortSegmentTextActive,
+                    ]}
+                  >
+                    {t(opt.labelKey)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
-        {/* Sorting Pills */}
-        <View style={styles.sortRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('marketplace.sortNearest')}
-            onPress={() => setSortBy('nearest')}
-            style={[
-              styles.sortPill,
-              sortBy === 'nearest' && styles.sortPillActive,
-            ]}
-          >
-            <Text
-              style={[
-                styles.sortPillText,
-                sortBy === 'nearest' && styles.sortPillTextActive,
-              ]}
-            >
-              {t('marketplace.sortNearest')}
+          <View style={[styles.resultsSummaryRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <View style={styles.resultsLiveDot} />
+            <Text style={styles.resultsSummaryText}>
+              {t('mapDrawer.activeRequestsCountShort').replace(
+                '{count}',
+                String(filteredAndSorted.length)
+              )}
             </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('marketplace.sortReward')}
-            onPress={() => setSortBy('reward')}
-            style={[
-              styles.sortPill,
-              sortBy === 'reward' && styles.sortPillActive,
-            ]}
-          >
-            <Text
-              style={[
-                styles.sortPillText,
-                sortBy === 'reward' && styles.sortPillTextActive,
-              ]}
-            >
-              {t('marketplace.sortReward')}
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('marketplace.sortUrgent')}
-            onPress={() => setSortBy('urgent')}
-            style={[
-              styles.sortPill,
-              sortBy === 'urgent' && styles.sortPillActive,
-            ]}
-          >
-            <Text
-              style={[
-                styles.sortPillText,
-                sortBy === 'urgent' && styles.sortPillTextActive,
-              ]}
-            >
-              {t('marketplace.sortUrgent')}
-            </Text>
-          </Pressable>
+          </View>
         </View>
 
         {/* Request Cards Feed */}
         <View style={styles.feedContainer}>
           {filteredAndSorted.length === 0 ? (
             <View style={styles.emptyCard}>
-              <Layers size={36} color={colors.textMuted} strokeWidth={1.8} />
+              <Layers size={32} color={colors.textMuted} strokeWidth={1.8} />
               <Text style={styles.emptyText}>
                 {t('marketplace.noRequestsFound')}
               </Text>
@@ -447,25 +399,20 @@ export const RadarOffersScreen = ({ navigation }) => {
           ) : (
             filteredAndSorted.map((req) => {
               const dist = req.baseDistKm || 1.4;
-              const etaMins = Math.round(dist * 3.5 * speedFactor);
+              const etaMins = Math.max(4, Math.round(dist * 3.5));
               const isUrgent = req.urgency === 'immediate';
 
               return (
                 <View key={req._id || req.id} style={styles.requestCard}>
-                  {/* Top Meta: Urgency & Budget */}
-                  <View style={styles.cardHeader}>
-                    <View style={styles.badgeCluster}>
+                  {/* Top Meta: Urgency/Media Tags & Budget Pill */}
+                  <View style={[styles.cardHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <View style={[styles.badgeCluster, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                       <View
                         style={[
                           styles.urgencyBadge,
                           isUrgent && styles.urgencyBadgeCritical,
                         ]}
                       >
-                        <Zap
-                          size={12}
-                          color={isUrgent ? colors.status.emergency : colors.primary}
-                          strokeWidth={2.4}
-                        />
                         <Text
                           style={[
                             styles.urgencyBadgeText,
@@ -480,39 +427,51 @@ export const RadarOffersScreen = ({ navigation }) => {
 
                       {Array.isArray(req.images) && req.images.length > 0 ? (
                         <View style={styles.mediaPillBadge}>
-                          <Camera size={11} color={colors.primary} strokeWidth={2.2} />
+                          <Camera size={11} color={colors.textSecondary} strokeWidth={2.2} />
                           <Text style={styles.mediaPillText}>{req.images.length}</Text>
                         </View>
                       ) : null}
 
                       {req.voiceNote ? (
                         <View style={styles.mediaPillBadge}>
-                          <Mic size={11} color={colors.primary} strokeWidth={2.2} />
+                          <Mic size={11} color={colors.textSecondary} strokeWidth={2.2} />
                         </View>
                       ) : null}
                     </View>
 
-                    <Text style={styles.budgetAmount}>
-                      {req.budget?.min || 120} - {req.budget?.max || 250} {t('publishRequest.currencyEgp')}
-                    </Text>
+                    <View style={styles.budgetPill}>
+                      <Text style={styles.budgetAmount}>
+                        {req.budget?.min || 120} - {req.budget?.max || 250} {t('publishRequest.currencyEgp')}
+                      </Text>
+                    </View>
                   </View>
 
                   {/* Title & Description */}
-                  <Text style={styles.cardTitle}>{req.title}</Text>
-                  <Text style={styles.cardDescription} numberOfLines={2}>
-                    {req.description}
+                  <Text style={[styles.cardTitle, { textAlign: isRTL ? 'right' : 'left' }]}>
+                    {req.title}
                   </Text>
+                  {req.description ? (
+                    <Text
+                      style={[styles.cardDescription, { textAlign: isRTL ? 'right' : 'left' }]}
+                      numberOfLines={2}
+                    >
+                      {req.description}
+                    </Text>
+                  ) : null}
 
-                  {/* Distance & ETA pill */}
-                  <View style={styles.metricsRow}>
-                    <View style={styles.metricItem}>
-                      <MapPin size={14} color={colors.textSecondary} strokeWidth={2.2} />
-                      <Text style={styles.metricText}>
+                  {/* Location Distance & Estimated Time Strip */}
+                  <View style={[styles.metricsRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <View style={[styles.metricItem, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      <MapPin size={14} color={colors.textSecondary} strokeWidth={2.1} />
+                      <Text
+                        style={[styles.metricText, { textAlign: isRTL ? 'right' : 'left' }]}
+                        numberOfLines={1}
+                      >
                         {req.addressName} ({dist} {t('lamarDesign.routeKm')})
                       </Text>
                     </View>
-                    <View style={styles.etaItem}>
-                      <Clock size={13} color={colors.primaryDark} strokeWidth={2.2} />
+                    <View style={[styles.etaItem, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      <Clock size={12} color={colors.textSecondary} strokeWidth={2.2} />
                       <Text style={styles.etaText}>
                         {etaMins} {t('lamarDesign.routeMinutes')}
                       </Text>
@@ -520,12 +479,12 @@ export const RadarOffersScreen = ({ navigation }) => {
                   </View>
 
                   {/* Card Actions */}
-                  <View style={styles.cardActions}>
+                  <View style={[styles.cardActions, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={t('marketplace.viewDetailsBtn')}
                       onPress={() => handleOpenDetails(req)}
-                      style={styles.detailsBtn}
+                      style={({ pressed }) => [styles.detailsBtn, pressed && styles.btnPressed]}
                     >
                       <Text style={styles.detailsBtnText}>
                         {t('marketplace.viewDetailsBtn')}
@@ -547,7 +506,7 @@ export const RadarOffersScreen = ({ navigation }) => {
                             autoStartRoute: true,
                           });
                         }}
-                        style={styles.acceptedRouteBtn}
+                        style={({ pressed }) => [styles.acceptedRouteBtn, pressed && styles.btnPressed]}
                       >
                         <Check size={16} color={colors.textInverse} strokeWidth={2.4} />
                         <Text style={styles.makeOfferBtnText}>
@@ -561,20 +520,25 @@ export const RadarOffersScreen = ({ navigation }) => {
                         onPress={() =>
                           navigation.navigate('OrderHistory', { initialTab: 'myOffers' })
                         }
-                        style={styles.pendingOfferPillBtn}
+                        style={({ pressed }) => [styles.pendingOfferPillBtn, pressed && styles.btnPressed]}
                       >
                         <Text style={styles.pendingOfferPillText}>
                           {t('marketplace.offerPendingBadge')}
                         </Text>
                       </Pressable>
+                    ) : isUserOwnRequest(req, user) ? (
+                      <View style={styles.ownRequestPillBtn}>
+                        <Text style={styles.ownRequestPillText}>
+                          {t('marketplace.myPublishedRequestBadge')}
+                        </Text>
+                      </View>
                     ) : (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={t('marketplace.makeOfferBtn')}
                         onPress={() => handleOpenMakeOffer(req)}
-                        style={styles.makeOfferBtn}
+                        style={({ pressed }) => [styles.makeOfferBtn, pressed && styles.btnPressed]}
                       >
-                        <Zap size={16} color={colors.textInverse} strokeWidth={2.4} />
                         <Text style={styles.makeOfferBtnText}>
                           {t('marketplace.makeOfferBtn')}
                         </Text>
@@ -658,24 +622,37 @@ const createStyles = (colors) => StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
+  btnPressed: {
+    opacity: 0.88,
+    transform: [{ scale: 0.98 }],
+  },
   scrollContent: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.md,
     paddingBottom: spacing.xxl,
     gap: spacing.md,
   },
-  searchRow: {
-    flexDirection: 'row',
+  filterPanel: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    gap: spacing.sm,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
   },
   searchWrap: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     paddingHorizontal: spacing.md,
     minHeight: 48,
   },
@@ -684,34 +661,11 @@ const createStyles = (colors) => StyleSheet.create({
     color: colors.textPrimary,
     ...typography.body2,
   },
-  speedModesRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  speedModeBtn: {
-    flex: 1,
-    flexDirection: 'row',
+  clearSearchBtn: {
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: spacing.xs,
-    minHeight: 48,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  speedModeBtnSelected: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primaryDark,
-  },
-  speedModeLabel: {
-    ...typography.caption,
-    color: colors.textSecondary,
-    fontWeight: '700',
-  },
-  speedModeLabelSelected: {
-    color: colors.textInverse,
-    fontWeight: '800',
   },
   catChipsContainer: {
     gap: spacing.xs,
@@ -723,8 +677,8 @@ const createStyles = (colors) => StyleSheet.create({
     gap: 6,
     paddingHorizontal: spacing.md,
     minHeight: 48,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
+    borderRadius: radius.full,
+    backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: colors.border,
   },
@@ -741,32 +695,58 @@ const createStyles = (colors) => StyleSheet.create({
     color: colors.primaryDark,
     fontWeight: '800',
   },
-  sortRow: {
+  sortSegmentedTray: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    backgroundColor: colors.surfaceSubtle,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 4,
+    gap: 4,
   },
-  sortPill: {
+  sortSegmentBtn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 48,
+    minHeight: 44,
     borderRadius: radius.md,
-    backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: 'transparent',
   },
-  sortPillActive: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
+  sortSegmentBtnActive: {
+    backgroundColor: colors.surface,
+    borderColor: colors.primaryBorder,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 1,
   },
-  sortPillText: {
+  sortSegmentText: {
     ...typography.caption,
     color: colors.textSecondary,
     fontWeight: '700',
   },
-  sortPillTextActive: {
-    color: colors.textInverse,
+  sortSegmentTextActive: {
+    color: colors.primaryDark,
     fontWeight: '800',
+  },
+  resultsSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: 2,
+  },
+  resultsLiveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: radius.full,
+    backgroundColor: colors.status.success,
+  },
+  resultsSummaryText: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    fontWeight: '700',
   },
   feedContainer: {
     gap: spacing.md,
@@ -777,39 +757,47 @@ const createStyles = (colors) => StyleSheet.create({
     padding: spacing.xl,
     gap: spacing.sm,
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
+    borderRadius: radius.xl,
     borderWidth: 1,
     borderColor: colors.border,
   },
   emptyText: {
     ...typography.body2,
     color: colors.textMuted,
+    textAlign: 'center',
   },
   requestCard: {
-    padding: spacing.md,
+    padding: spacing.lg,
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     borderWidth: 1,
     borderColor: colors.border,
     gap: spacing.sm,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
   },
   cardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: spacing.sm,
   },
   badgeCluster: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
+    flexWrap: 'wrap',
   },
   mediaPillBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 6,
+    gap: 4,
+    paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: radius.sm,
+    borderRadius: radius.full,
     backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: colors.border,
@@ -817,16 +805,13 @@ const createStyles = (colors) => StyleSheet.create({
   mediaPillText: {
     ...typography.overline,
     fontSize: 10,
-    color: colors.primary,
+    color: colors.textSecondary,
     fontWeight: '800',
   },
   urgencyBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
     paddingHorizontal: spacing.sm,
     paddingVertical: 4,
-    borderRadius: radius.sm,
+    borderRadius: radius.full,
     backgroundColor: colors.primaryBg,
     borderWidth: 1,
     borderColor: colors.primaryBorder,
@@ -843,33 +828,44 @@ const createStyles = (colors) => StyleSheet.create({
   urgencyBadgeTextCritical: {
     color: colors.status.emergency,
   },
+  budgetPill: {
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.full,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+  },
   budgetAmount: {
-    ...typography.subtitle2,
+    ...typography.caption,
     color: colors.primaryDark,
     fontWeight: '800',
   },
   cardTitle: {
     ...typography.subtitle1,
+    fontSize: 16,
     color: colors.textPrimary,
     fontWeight: '800',
+    lineHeight: 22,
   },
   cardDescription: {
     ...typography.body2,
     color: colors.textSecondary,
+    lineHeight: 20,
   },
   metricsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: spacing.xs,
+    paddingTop: spacing.sm,
     borderTopWidth: 1,
-    borderTopColor: colors.surfaceSubtle,
+    borderTopColor: colors.border,
     gap: spacing.sm,
   },
   metricItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     flex: 1,
   },
   metricText: {
@@ -882,14 +878,16 @@ const createStyles = (colors) => StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
-    borderRadius: radius.sm,
-    backgroundColor: colors.tagCategoryBg,
+    paddingVertical: 4,
+    borderRadius: radius.full,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   etaText: {
     ...typography.caption,
-    color: colors.primaryDark,
-    fontWeight: '800',
+    color: colors.textPrimary,
+    fontWeight: '700',
   },
   cardActions: {
     flexDirection: 'row',
@@ -901,25 +899,25 @@ const createStyles = (colors) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 48,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: colors.border,
+    paddingHorizontal: spacing.sm,
   },
   detailsBtnText: {
     ...typography.caption,
-    color: colors.textSecondary,
+    color: colors.textPrimary,
     fontWeight: '700',
   },
   makeOfferBtn: {
-    flex: 1.5,
-    flexDirection: 'row',
+    flex: 1.4,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: spacing.xs,
     minHeight: 48,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.primary,
+    paddingHorizontal: spacing.sm,
   },
   makeOfferBtnText: {
     ...typography.button,
@@ -927,22 +925,22 @@ const createStyles = (colors) => StyleSheet.create({
     fontWeight: '800',
   },
   acceptedRouteBtn: {
-    flex: 1.5,
+    flex: 1.4,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.xs,
     minHeight: 48,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.status.success,
     paddingHorizontal: spacing.sm,
   },
   pendingOfferPillBtn: {
-    flex: 1.5,
+    flex: 1.4,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 48,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.primaryBg,
     borderWidth: 1,
     borderColor: colors.primaryBorder,
@@ -951,6 +949,22 @@ const createStyles = (colors) => StyleSheet.create({
   pendingOfferPillText: {
     ...typography.caption,
     color: colors.primaryDark,
+    fontWeight: '700',
+  },
+  ownRequestPillBtn: {
+    flex: 1.4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 48,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.sm,
+  },
+  ownRequestPillText: {
+    ...typography.caption,
+    color: colors.textSecondary,
     fontWeight: '700',
   },
 });

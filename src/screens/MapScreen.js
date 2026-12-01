@@ -25,6 +25,7 @@ import { typography } from '../theme/typography';
 import { useTheme } from '../context/ThemeContext';
 import { useLocalization } from '../context/LocalizationContext';
 import { useAuth } from '../context/AuthContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { RealMapView } from '../components/common/RealMapView';
 import { BottomTabBar } from '../components/common/BottomTabBar';
 import { SOSConfirmModal } from '../components/common/SOSConfirmModal';
@@ -37,6 +38,7 @@ import { executorService } from '../services/executorService';
 import { requestService } from '../services/requestService';
 import { offerService } from '../services/offerService';
 import { geocodingService } from '../services/geocodingService';
+import { extractRequesterId, isUserOwnRequest } from '../utils/requestOwnership';
 import {
   ChevronLeft,
   ChevronRight,
@@ -128,6 +130,7 @@ export const MapScreen = ({ route, navigation }) => {
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { t, isRTL } = useLocalization();
   const { user, requireAuth } = useAuth();
+  const { showMyRequestsOnMap } = usePreferences();
 
   // Map & User Location States
   const [userLocation, setUserLocation] = useState([31.1107, 30.9388]); // Kafr El-Sheikh [lat, lng]
@@ -524,6 +527,7 @@ export const MapScreen = ({ route, navigation }) => {
             isActiveMissionStatus &&
               ((curUid && reqOwnerId === curUid) || (curPhone && req.requesterPhone === curPhone))
           );
+          const isOwnRequest = isUserOwnRequest(req, user);
 
           const isMyActiveMission = Boolean(
             isActiveMissionStatus && (isExecutorForMission || isRequesterForMission)
@@ -565,6 +569,8 @@ export const MapScreen = ({ route, navigation }) => {
             isAcceptedAssignment: isExecutorForMission,
             isExecutorForMission,
             isRequesterForMission,
+            isOwnRequest,
+            requesterId: extractRequesterId(req),
             isMyActiveMission,
             assignedTravelMode: resolvedTravelMode,
             routeOrigin,
@@ -743,9 +749,18 @@ export const MapScreen = ({ route, navigation }) => {
     };
   }, [isFocused, fetchMapBackendData]);
 
+  const visibleMapRequests = useMemo(() => {
+    if (showMyRequestsOnMap) return liveRequests;
+    return liveRequests.filter(
+      (r) =>
+        !isUserOwnRequest(r, user) ||
+        (selectedRequestId && String(r.id) === String(selectedRequestId) && r.isMyActiveMission)
+    );
+  }, [liveRequests, showMyRequestsOnMap, user, selectedRequestId]);
+
   // Filter and sort requests for the expandable drawer
   const filteredRequests = useMemo(() => {
-    let list = liveRequests.filter((req) => {
+    let list = visibleMapRequests.filter((req) => {
       // Category filter
       if (drawerCategory !== 'all') {
         if (drawerCategory === 'immediate' && req.urgency !== 'immediate') return false;
@@ -800,7 +815,7 @@ export const MapScreen = ({ route, navigation }) => {
     });
 
     return list;
-  }, [liveRequests, drawerCategory, drawerPriceFilter, drawerTimeFilter, drawerSearch]);
+  }, [visibleMapRequests, drawerCategory, drawerPriceFilter, drawerTimeFilter, drawerSearch]);
 
   // Selected Provider Details
   const selectedProvider = useMemo(() => {
@@ -809,8 +824,8 @@ export const MapScreen = ({ route, navigation }) => {
 
   // Selected Request / Accepted Mission Route Details
   const selectedRequest = useMemo(() => {
-    return liveRequests.find((r) => String(r.id) === String(selectedRequestId));
-  }, [liveRequests, selectedRequestId]);
+    return visibleMapRequests.find((r) => String(r.id) === String(selectedRequestId));
+  }, [visibleMapRequests, selectedRequestId]);
 
   // Provider Selection Handler
   const handleSelectProvider = (provId) => {
@@ -887,6 +902,7 @@ export const MapScreen = ({ route, navigation }) => {
 
   // Open Make Offer Modal (Intercepted with Auth & Gatekeeper)
   const handleOpenMakeOffer = (req) => {
+    if (isUserOwnRequest(req, user)) return;
     requireAuth(() => {
       if (user?.role === 'craftsman' && user?.accountStatus === 'pending_approval') {
         alert(t('auth.pendingApprovalNote'));
@@ -1098,8 +1114,8 @@ export const MapScreen = ({ route, navigation }) => {
   const hasActiveRoute = Boolean(selectedRequest || selectedProvider);
   const showRouteIsolation = Boolean(isRouteIsolated && hasActiveRoute);
   const displayedMapRequests = useMemo(
-    () => (showRouteIsolation ? (selectedRequest ? [selectedRequest] : []) : liveRequests),
-    [showRouteIsolation, selectedRequest, liveRequests]
+    () => (showRouteIsolation ? (selectedRequest ? [selectedRequest] : []) : visibleMapRequests),
+    [showRouteIsolation, selectedRequest, visibleMapRequests]
   );
   const displayedMapProviders = useMemo(
     () => (showRouteIsolation ? (selectedProvider ? [selectedProvider] : []) : liveProviders),
@@ -1718,6 +1734,12 @@ export const MapScreen = ({ route, navigation }) => {
                         </Text>
                       </Pressable>
                     </>
+                  ) : isUserOwnRequest(selectedRequest, user) ? (
+                    <View style={styles.cardOwnRequestPill}>
+                      <Text style={styles.cardOwnRequestText} numberOfLines={1}>
+                        {t('marketplace.myPublishedRequestBadge')}
+                      </Text>
+                    </View>
                   ) : (
                     <Pressable
                       accessibilityRole="button"
@@ -1792,7 +1814,7 @@ export const MapScreen = ({ route, navigation }) => {
                           : t('mapDrawer.loadingShort'))
                       : t('mapDrawer.activeRequestsCountShort').replace(
                           '{count}',
-                          String(liveRequests.length)
+                          String(visibleMapRequests.length)
                         )}
                   </Text>
                 </View>
@@ -2263,7 +2285,7 @@ export const MapScreen = ({ route, navigation }) => {
                         ? t('mapDrawer.loadingTitle')
                         : t('mapDrawer.filteredCountLabel')
                             .replace('{shown}', String(filteredRequests.length))
-                            .replace('{total}', String(liveRequests.length))}
+                            .replace('{total}', String(visibleMapRequests.length))}
                     </Text>
                   </View>
 
@@ -2356,61 +2378,76 @@ export const MapScreen = ({ route, navigation }) => {
                           isSelected && styles.requestCardSelected,
                         ]}
                       >
-                        {/* Card Header: Requester Info + Badges */}
-                        <View style={styles.cardHeaderRow}>
-                          <View style={styles.cardRequesterInfo}>
+                        {/* Card Header: Requester Info + Distance Pill (no category badge clutter) */}
+                        <View
+                          style={[
+                            styles.cardHeaderRow,
+                            { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.cardRequesterInfo,
+                              { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                            ]}
+                          >
                             <Image
                               source={{ uri: req.requesterAvatar }}
                               style={styles.cardRequesterAvatar}
                             />
-                            <View style={styles.cardRequesterMeta}>
-                              <Text style={styles.cardRequesterName} numberOfLines={1}>
+                            <View
+                              style={[
+                                styles.cardRequesterMeta,
+                                { alignItems: isRTL ? 'flex-end' : 'flex-start' },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.cardRequesterName,
+                                  { textAlign: isRTL ? 'right' : 'left' },
+                                ]}
+                                numberOfLines={1}
+                              >
                                 {req.requesterName}
                               </Text>
-                              <Text style={styles.cardTimeText}>
+                              <Text
+                                style={[
+                                  styles.cardTimeText,
+                                  { textAlign: isRTL ? 'right' : 'left' },
+                                ]}
+                              >
                                 {req.createdAt}
                               </Text>
                             </View>
                           </View>
 
-                          <View style={styles.cardBadgesGroup}>
-                            <View
-                              style={[
-                                styles.categoryBadge,
-                                req.urgency === 'immediate' && styles.categoryBadgeEmergency,
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.categoryBadgeText,
-                                  req.urgency === 'immediate' && styles.categoryBadgeTextEmergency,
-                                ]}
-                              >
-                                {req.category === 'car_repair'
-                                  ? t('mapDrawer.filterCar')
-                                  : req.category === 'maintenance'
-                                  ? t('mapDrawer.filterMaintenance')
-                                  : req.category === 'delivery'
-                                  ? t('mapDrawer.filterDelivery')
-                                  : req.category}
-                              </Text>
-                            </View>
-
-                            <View style={styles.cardDistanceBadge}>
-                              <Compass size={11} color={colors.textSecondary} strokeWidth={2.2} />
-                              <Text style={styles.cardDistanceText}>
-                                {t('mapDrawer.distanceKm').replace(
-                                  '{dist}',
-                                  String(req.distanceKm)
-                                )}
-                              </Text>
-                            </View>
+                          <View
+                            style={[
+                              styles.cardDistanceBadge,
+                              { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                            ]}
+                          >
+                            <Compass size={12} color={colors.primary} strokeWidth={2.2} />
+                            <Text style={styles.cardDistanceText}>
+                              {t('mapDrawer.distanceKm').replace(
+                                '{dist}',
+                                String(req.distanceKm)
+                              )}
+                            </Text>
                           </View>
                         </View>
 
-                        {/* Title & Accepted / Pending Offer Highlight */}
+                        {/* Status Highlight (Accepted / Pending / Urgent) */}
                         {(req.isAcceptedAssignment || req.isMyActiveMission || req.myOfferStatus === 'accepted') ? (
-                          <View style={styles.drawerAcceptedBanner}>
+                          <View
+                            style={[
+                              styles.drawerAcceptedBanner,
+                              {
+                                flexDirection: isRTL ? 'row-reverse' : 'row',
+                                alignSelf: isRTL ? 'flex-end' : 'flex-start',
+                              },
+                            ]}
+                          >
                             <CheckCircle2 size={13} color={colors.status.success} strokeWidth={2.4} />
                             <Text style={styles.drawerAcceptedBannerText}>
                               {req.isRequesterForMission
@@ -2419,33 +2456,68 @@ export const MapScreen = ({ route, navigation }) => {
                             </Text>
                           </View>
                         ) : req.myOfferStatus === 'pending' ? (
-                          <View style={styles.drawerPendingBanner}>
+                          <View
+                            style={[
+                              styles.drawerPendingBanner,
+                              { alignSelf: isRTL ? 'flex-end' : 'flex-start' },
+                            ]}
+                          >
                             <Text style={styles.drawerPendingBannerText}>
                               {t('marketplace.offerPendingBadge')}
                             </Text>
                           </View>
                         ) : null}
 
-                        <Text style={styles.requestCardTitle} numberOfLines={2}>
-                          {req.title}
-                        </Text>
-                        {Boolean(req.description) && (
-                          <Text style={styles.requestCardDesc} numberOfLines={2}>
-                            {req.description}
+                        {/* Request Title & Summary */}
+                        <View style={styles.cardBodyBlock}>
+                          <Text
+                            style={[
+                              styles.requestCardTitle,
+                              { textAlign: isRTL ? 'right' : 'left' },
+                            ]}
+                            numberOfLines={2}
+                          >
+                            {req.title}
                           </Text>
-                        )}
+                          {Boolean(req.description) && (
+                            <Text
+                              style={[
+                                styles.requestCardDesc,
+                                { textAlign: isRTL ? 'right' : 'left' },
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {req.description}
+                            </Text>
+                          )}
+                        </View>
 
-                        {/* Location & Budget Row */}
-                        <View style={styles.cardMetaRow}>
-                          <View style={styles.cardLocationBox}>
-                            <MapPin size={13} color={colors.textMuted} strokeWidth={2} />
-                            <Text style={styles.cardLocationText} numberOfLines={1}>
+                        {/* Structured Location & Budget Strip */}
+                        <View
+                          style={[
+                            styles.cardMetaRow,
+                            { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.cardLocationBox,
+                              { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                            ]}
+                          >
+                            <MapPin size={14} color={colors.primary} strokeWidth={2.1} />
+                            <Text
+                              style={[
+                                styles.cardLocationText,
+                                { textAlign: isRTL ? 'right' : 'left' },
+                              ]}
+                              numberOfLines={1}
+                            >
                               {req.addressName}
                             </Text>
                           </View>
 
                           <View style={styles.cardPricePill}>
-                            <DollarSign size={13} color={colors.primary} strokeWidth={2.4} />
                             <Text style={styles.cardPricePillText}>
                               {req.price} {t('lamarDesign.currencyUnit')}
                             </Text>
@@ -2454,9 +2526,19 @@ export const MapScreen = ({ route, navigation }) => {
 
                         {/* Multimedia Badges (Voice Note & Photos) */}
                         {(req.hasVoiceNote || req.photosCount > 0) && (
-                          <View style={styles.cardMediaRow}>
+                          <View
+                            style={[
+                              styles.cardMediaRow,
+                              { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                            ]}
+                          >
                             {req.hasVoiceNote && (
-                              <View style={styles.mediaChipVoice}>
+                              <View
+                                style={[
+                                  styles.mediaChipVoice,
+                                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                                ]}
+                              >
                                 <Mic size={12} color={colors.primaryDark} strokeWidth={2.2} />
                                 <Text style={styles.mediaChipVoiceText}>
                                   {t('mapDrawer.voiceAttachedBadge')}
@@ -2464,7 +2546,12 @@ export const MapScreen = ({ route, navigation }) => {
                               </View>
                             )}
                             {req.photosCount > 0 && (
-                              <View style={styles.mediaChipPhotos}>
+                              <View
+                                style={[
+                                  styles.mediaChipPhotos,
+                                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                                ]}
+                              >
                                 <Camera size={12} color={colors.textSecondary} strokeWidth={2.2} />
                                 <Text style={styles.mediaChipPhotosText}>
                                   {t('mapDrawer.photosAttachedBadge').replace(
@@ -2478,20 +2565,22 @@ export const MapScreen = ({ route, navigation }) => {
                         )}
 
                         {/* Action Buttons Row */}
-                        <View style={styles.cardActionsRow}>
+                        <View
+                          style={[
+                            styles.cardActionsRow,
+                            { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                          ]}
+                        >
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={t('mapDrawer.locateOnMap')}
                             onPress={() => handleLocateRequest(req)}
                             style={({ pressed }) => [
-                              styles.cardLocateBtn,
+                              styles.cardLocateIconBtn,
                               pressed && styles.cardLocateBtnPressed,
                             ]}
                           >
-                            <Navigation size={15} color={colors.primary} strokeWidth={2.2} />
-                            <Text style={styles.cardLocateBtnText}>
-                              {t('mapDrawer.locateOnMap')}
-                            </Text>
+                            <Navigation size={17} color={colors.primary} strokeWidth={2.2} />
                           </Pressable>
 
                           <Pressable
@@ -2503,7 +2592,6 @@ export const MapScreen = ({ route, navigation }) => {
                               pressed && styles.cardDetailsBtnPressed,
                             ]}
                           >
-                            <FileText size={15} color={colors.textSecondary} strokeWidth={2.2} />
                             <Text style={styles.cardDetailsBtnText}>
                               {t('mapDrawer.viewDetails')}
                             </Text>
@@ -2526,7 +2614,6 @@ export const MapScreen = ({ route, navigation }) => {
                                 pressed && styles.btnPressedLight,
                               ]}
                             >
-                              <Navigation size={15} color={colors.textInverse} strokeWidth={2.4} />
                               <Text style={styles.cardMakeOfferBtnText}>
                                 {t('marketplace.openActiveRouteBtn')}
                               </Text>
@@ -2547,6 +2634,12 @@ export const MapScreen = ({ route, navigation }) => {
                                 {t('marketplace.offerPendingBadge')}
                               </Text>
                             </Pressable>
+                          ) : isUserOwnRequest(req, user) ? (
+                            <View style={styles.cardOwnRequestPill}>
+                              <Text style={styles.cardOwnRequestText} numberOfLines={1}>
+                                {t('marketplace.myPublishedRequestBadge')}
+                              </Text>
+                            </View>
                           ) : (
                             <Pressable
                               accessibilityRole="button"
@@ -2557,7 +2650,6 @@ export const MapScreen = ({ route, navigation }) => {
                                 pressed && styles.cardMakeOfferBtnPressed,
                               ]}
                             >
-                              <Zap size={15} color={colors.textInverse} strokeWidth={2.4} />
                               <Text style={styles.cardMakeOfferBtnText}>
                                 {t('mapDrawer.makeOffer')}
                               </Text>
@@ -3662,18 +3754,18 @@ const createStyles = (colors) => StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  // Professional Compact Request Card
+  // Executive Refined Request Card
   requestCard: {
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: radius.lg,
-    padding: spacing.md,
-    gap: spacing.xs,
-    shadowColor: colors.textPrimary,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
+    borderRadius: radius.xl,
+    padding: spacing.md + 2,
+    gap: spacing.sm,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.07,
+    shadowRadius: 10,
     elevation: 3,
   },
   requestCardSelected: {
@@ -3685,6 +3777,7 @@ const createStyles = (colors) => StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: spacing.sm,
   },
   cardRequesterInfo: {
     flexDirection: 'row',
@@ -3693,128 +3786,112 @@ const createStyles = (colors) => StyleSheet.create({
     flex: 1,
   },
   cardRequesterAvatar: {
-    width: reqAvatarDim,
-    height: reqAvatarDim,
+    width: reqAvatarDim + 4,
+    height: reqAvatarDim + 4,
     borderRadius: radius.full,
     backgroundColor: colors.surfaceSecondary,
+    borderWidth: 1.5,
+    borderColor: colors.primaryBorder,
   },
   cardRequesterMeta: {
     flex: 1,
+    gap: 1,
   },
   cardRequesterName: {
     ...typography.caption,
     color: colors.textPrimary,
-    fontWeight: '700',
-    fontSize: 12,
+    fontWeight: '800',
+    fontSize: 13,
   },
   cardTimeText: {
     ...typography.caption,
     color: colors.textMuted,
     fontSize: 11,
-    marginTop: 1,
-  },
-  cardBadgesGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  categoryBadge: {
-    backgroundColor: colors.primaryBg,
-    borderRadius: radius.xs,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-  },
-  categoryBadgeEmergency: {
-    backgroundColor: colors.status.emergencyBg,
-    borderColor: colors.status.emergencyBorder,
-  },
-  categoryBadgeText: {
-    ...typography.caption,
-    color: colors.primaryDark,
-    fontWeight: '700',
-    fontSize: 11,
-  },
-  categoryBadgeTextEmergency: {
-    color: colors.status.emergencyDark,
   },
   cardDistanceBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.surfaceSecondary,
-    borderRadius: radius.xs,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    gap: 3,
+    borderRadius: radius.full,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+    gap: 4,
     borderWidth: 1,
     borderColor: colors.border,
   },
   cardDistanceText: {
     ...typography.caption,
-    color: colors.textSecondary,
-    fontWeight: '600',
-    fontSize: 11,
+    color: colors.textPrimary,
+    fontWeight: '700',
+    fontSize: 11.5,
+  },
+  cardBodyBlock: {
+    gap: 4,
   },
   requestCardTitle: {
     ...typography.bodyMedium,
     color: colors.textPrimary,
-    fontWeight: '700',
-    fontSize: 14,
+    fontWeight: '800',
+    fontSize: 15.5,
+    lineHeight: 22,
   },
   requestCardDesc: {
     ...typography.caption,
     color: colors.textSecondary,
-    fontSize: 12,
+    fontSize: 12.5,
+    lineHeight: 19,
   },
   cardMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 2,
+    backgroundColor: colors.surfaceSubtle,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 2,
     gap: spacing.sm,
   },
   cardLocationBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     flex: 1,
   },
   cardLocationText: {
     ...typography.caption,
     color: colors.textSecondary,
     fontSize: 12,
+    flex: 1,
   },
   cardPricePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: colors.primaryBg,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 3,
+    paddingVertical: 4,
     borderRadius: radius.full,
     borderWidth: 1,
     borderColor: colors.primaryBorder,
-    gap: 2,
   },
   cardPricePillText: {
     ...typography.caption,
     color: colors.primaryDark,
-    fontWeight: '700',
+    fontWeight: '800',
     fontSize: 12,
   },
   cardMediaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
-    paddingTop: 2,
+    flexWrap: 'wrap',
   },
   mediaChipVoice: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.primaryBg,
-    borderRadius: radius.sm,
+    borderRadius: radius.full,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 3,
+    paddingVertical: 4,
     gap: 4,
     borderWidth: 1,
     borderColor: colors.primaryBorder,
@@ -3823,15 +3900,15 @@ const createStyles = (colors) => StyleSheet.create({
     ...typography.caption,
     color: colors.primaryDark,
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   mediaChipPhotos: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.surfaceSecondary,
-    borderRadius: radius.sm,
+    borderRadius: radius.full,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 3,
+    paddingVertical: 4,
     gap: 4,
     borderWidth: 1,
     borderColor: colors.border,
@@ -3840,49 +3917,38 @@ const createStyles = (colors) => StyleSheet.create({
     ...typography.caption,
     color: colors.textSecondary,
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   cardActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    marginTop: 2,
     paddingTop: spacing.xs,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
   },
-  cardLocateBtn: {
-    flex: 1,
-    minHeight: spacing.minTouchTarget,
-    flexDirection: 'row',
+  cardLocateIconBtn: {
+    width: spacing.minTouchTarget,
+    height: spacing.minTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.primaryBg,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.primaryBorder,
-    gap: 4,
   },
   cardLocateBtnPressed: {
     backgroundColor: colors.surfaceSecondary,
-    transform: [{ scale: 0.98 }],
-  },
-  cardLocateBtnText: {
-    ...typography.caption,
-    color: colors.primary,
-    fontWeight: '700',
+    transform: [{ scale: 0.97 }],
   },
   cardDetailsBtn: {
     flex: 1,
     minHeight: spacing.minTouchTarget,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.surfaceSecondary,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
-    gap: 4,
+    paddingHorizontal: spacing.sm,
   },
   cardDetailsBtnPressed: {
     backgroundColor: colors.border,
@@ -3891,22 +3957,16 @@ const createStyles = (colors) => StyleSheet.create({
   cardDetailsBtnText: {
     ...typography.caption,
     color: colors.textPrimary,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   cardMakeOfferBtn: {
-    flex: 1.2,
+    flex: 1.4,
     minHeight: spacing.minTouchTarget,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.primary,
-    borderRadius: radius.md,
-    gap: 4,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 2,
+    borderRadius: radius.lg,
+    paddingHorizontal: spacing.sm,
   },
   cardMakeOfferBtnPressed: {
     backgroundColor: colors.primaryDark,
@@ -3915,7 +3975,7 @@ const createStyles = (colors) => StyleSheet.create({
   cardMakeOfferBtnText: {
     ...typography.caption,
     color: colors.textInverse,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   drawerAcceptedBanner: {
     flexDirection: 'row',
@@ -3951,30 +4011,46 @@ const createStyles = (colors) => StyleSheet.create({
     color: colors.primaryDark,
   },
   cardActiveRouteBtn: {
-    flex: 1.3,
+    flex: 1.4,
     minHeight: spacing.minTouchTarget,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.status.success,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     gap: 5,
     paddingHorizontal: spacing.sm,
   },
   cardPendingOfferBtn: {
-    flex: 1.2,
+    flex: 1.4,
     minHeight: spacing.minTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.primaryBg,
     borderWidth: 1,
     borderColor: colors.primaryBorder,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     paddingHorizontal: spacing.sm,
   },
   cardPendingOfferBtnText: {
     ...typography.caption,
     color: colors.primaryDark,
+    fontWeight: '700',
+  },
+  cardOwnRequestPill: {
+    flex: 1.4,
+    minHeight: spacing.minTouchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    paddingHorizontal: spacing.sm,
+  },
+  cardOwnRequestText: {
+    ...typography.caption,
+    color: colors.textSecondary,
     fontWeight: '700',
   },
   bottomTabBarWrapper: {

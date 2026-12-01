@@ -11,15 +11,23 @@ import {
   Pressable,
   Image,
   Linking,
+  ActivityIndicator,
 } from 'react-native';
 import { colors as defaultColors } from '../../theme/colors';
 import { spacing, radius } from '../../theme/spacing';
 import { typography } from '../../theme/typography';
 import { useTheme } from '../../context/ThemeContext';
 import { useLocalization } from '../../context/LocalizationContext';
+import { useAuth } from '../../context/AuthContext';
+import { isUserOwnRequest } from '../../utils/requestOwnership';
 import { ImageGalleryModal } from './ImageGalleryModal';
 import { VoiceWaveform } from './VoiceWaveform';
-import { speakText, stopSpeaking } from '../../utils/mediaUtils';
+import {
+  speakText,
+  stopSpeaking,
+  buildTitleAndDescriptionSpeech,
+  extractVoiceNoteText,
+} from '../../utils/mediaUtils';
 import { audioService } from '../../utils/audioPlayer';
 import { requestService } from '../../services/requestService';
 import {
@@ -41,6 +49,7 @@ import {
   Pause,
   Maximize2,
   Check,
+  FileText,
 } from 'lucide-react-native';
 
 const closeBtnDim = 48;
@@ -64,15 +73,21 @@ export const OrderDetailsModal = ({
   const { colors: themeColors } = useTheme();
   const colors = themeColors || defaultColors;
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const { t, isRTL } = useLocalization();
+  const { t, isRTL, locale } = useLocalization();
+  const { user } = useAuth();
 
   const [liveOrder, setLiveOrder] = useState(order);
   const [galleryVisible, setGalleryVisible] = useState(false);
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [isPlayingTts, setIsPlayingTts] = useState(false);
+  const [isPlayingExtractedTts, setIsPlayingExtractedTts] = useState(false);
   const [isPlayingRealVoice, setIsPlayingRealVoice] = useState(false);
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
   const [audioTotalDuration, setAudioTotalDuration] = useState(0);
+  const [extractedVoiceText, setExtractedVoiceText] = useState('');
+  const [voiceExtractNotice, setVoiceExtractNotice] = useState('');
+  const [isExtractingVoice, setIsExtractingVoice] = useState(false);
+  const [extractProgressLabel, setExtractProgressLabel] = useState('');
 
   // Sync with prop & fetch full MongoDB document if available
   useEffect(() => {
@@ -131,7 +146,12 @@ export const OrderDetailsModal = ({
       } catch (_) {}
       setIsPlayingRealVoice(false);
       setIsPlayingTts(false);
+      setIsPlayingExtractedTts(false);
       setAudioCurrentTime(0);
+      setExtractedVoiceText('');
+      setVoiceExtractNotice('');
+      setExtractProgressLabel('');
+      setIsExtractingVoice(false);
     }
   }, [visible]);
 
@@ -158,6 +178,7 @@ export const OrderDetailsModal = ({
     typeof (activeOrder?.voiceTranscription || rawVoice?.transcription || rawVoice?.text) === 'string'
       ? (activeOrder?.voiceTranscription || rawVoice?.transcription || rawVoice?.text)
       : '';
+  const displayVoiceText = (extractedVoiceText || voiceTranscription || '').trim();
 
   // Timer simulation for TTS fallback waveform progress (MUST stay before conditional return)
   useEffect(() => {
@@ -304,7 +325,7 @@ export const OrderDetailsModal = ({
     .map((img) => (typeof img === 'string' ? img : (img?.uri || img?.url || '')))
     .filter(Boolean);
 
-  // Play/Stop Text-to-Speech description (Only for written text)
+  // Play/Stop clear, soft Text-to-Speech reading of both Request Title & Description
   const handleToggleTts = () => {
     if (isPlayingTts) {
       stopSpeaking();
@@ -314,7 +335,13 @@ export const OrderDetailsModal = ({
         audioService.stop();
         setIsPlayingRealVoice(false);
       }
-      const textToSpeak = problemNotes || serviceTitle;
+      setIsPlayingExtractedTts(false);
+      const textToSpeak = buildTitleAndDescriptionSpeech(
+        serviceTitle,
+        problemNotes,
+        t('orderDetails.ttsTitlePrefix'),
+        t('orderDetails.ttsDescPrefix')
+      );
       if (!textToSpeak.trim()) return;
       setIsPlayingTts(true);
       speakText(textToSpeak, {
@@ -322,6 +349,73 @@ export const OrderDetailsModal = ({
         onError: () => setIsPlayingTts(false),
       });
     }
+  };
+
+  // Extract readable text strictly from the requester's voice note itself (Whisper AI)
+  const handleExtractVoiceText = async () => {
+    if (isExtractingVoice) return;
+    setIsExtractingVoice(true);
+    setVoiceExtractNotice('');
+    setExtractProgressLabel(t('orderDetails.extractingVoiceText'));
+    try {
+      const res = await extractVoiceNoteText({
+        audioUri: audioUri || '',
+        existingTranscription: voiceTranscription,
+        durationSec: voiceDurationSec,
+        locale,
+        onProgress: ({ stage, percent }) => {
+          if (stage === 'loading') {
+            setExtractProgressLabel(
+              percent > 0
+                ? `${t('orderDetails.voiceAiLoadingModel')} ${percent}%`
+                : t('orderDetails.voiceAiLoadingModel')
+            );
+          } else {
+            setExtractProgressLabel(t('orderDetails.voiceAiAnalyzing'));
+          }
+        },
+      });
+      if (res?.text) {
+        setExtractedVoiceText(res.text);
+        const orderId = activeOrder?._id || activeOrder?.id;
+        if (orderId && res.text !== voiceTranscription) {
+          setLiveOrder((prev) => (prev ? { ...prev, voiceTranscription: res.text } : prev));
+          requestService.updateVoiceTranscription(String(orderId), res.text).catch(() => {});
+        }
+      } else {
+        setVoiceExtractNotice(
+          res?.emptyReason === 'silent_audio'
+            ? t('orderDetails.voiceSilentAudio')
+            : t('orderDetails.noVoiceSpeechCaptured')
+        );
+      }
+      if (res?.durationSec > 0 && !audioTotalDuration) {
+        setAudioTotalDuration(res.durationSec);
+      }
+    } finally {
+      setIsExtractingVoice(false);
+      setExtractProgressLabel('');
+    }
+  };
+
+  // Read extracted voice transcription aloud smoothly
+  const handleToggleExtractedSpeech = () => {
+    if (isPlayingExtractedTts) {
+      stopSpeaking();
+      setIsPlayingExtractedTts(false);
+      return;
+    }
+    if (!displayVoiceText) return;
+    if (isPlayingRealVoice) {
+      audioService.stop();
+      setIsPlayingRealVoice(false);
+    }
+    setIsPlayingTts(false);
+    setIsPlayingExtractedTts(true);
+    speakText(displayVoiceText, {
+      onEnd: () => setIsPlayingExtractedTts(false),
+      onError: () => setIsPlayingExtractedTts(false),
+    });
   };
 
   // Play/Pause REAL voice note recorded by the order creator
@@ -337,9 +431,12 @@ export const OrderDetailsModal = ({
       setIsPlayingRealVoice(true);
       if (audioUri && (audioUri.startsWith('data:audio') || audioUri.startsWith('http') || audioUri.startsWith('blob:'))) {
         audioService.play(audioUri, {
+          fallbackDuration: voiceDurationSec,
           onProgress: (current, duration) => {
             setAudioCurrentTime(current);
-            if (duration && duration > 0) setAudioTotalDuration(duration);
+            if (Number.isFinite(duration) && duration > 0) {
+              setAudioTotalDuration(duration);
+            }
           },
           onEnded: () => {
             setIsPlayingRealVoice(false);
@@ -348,10 +445,11 @@ export const OrderDetailsModal = ({
           onError: (err) => {
             console.warn('Real audio playback error:', err);
             setIsPlayingRealVoice(false);
+            setAudioCurrentTime(0);
           },
         });
       } else {
-        const textToSpeak = voiceTranscription || problemNotes || serviceTitle;
+        const textToSpeak = voiceTranscription || t('orderDetails.noVoiceSpeechCaptured');
         const estDuration = Math.max(4, Math.round(textToSpeak.length / 8));
         setAudioTotalDuration(estDuration);
         speakText(textToSpeak, {
@@ -680,9 +778,96 @@ export const OrderDetailsModal = ({
                     setAudioCurrentTime(targetSec);
                     audioService.seek(targetSec);
                   }}
-                  transcription={voiceTranscription}
+                  transcription={displayVoiceText}
                   title={t('orderDetails.voiceNoteRecordedByOwner')}
                 />
+
+                {/* Voice-to-Text Extraction & Soft Read-Aloud Controls */}
+                <View
+                  style={[
+                    styles.voiceExtractRow,
+                    { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                  ]}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('orderDetails.extractVoiceTextBtn')}
+                    disabled={isExtractingVoice}
+                    onPress={handleExtractVoiceText}
+                    style={({ pressed }) => [
+                      styles.extractVoiceBtn,
+                      Boolean(extractedVoiceText) && styles.extractVoiceBtnDone,
+                      { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                      pressed && styles.btnPressed,
+                    ]}
+                  >
+                    {isExtractingVoice ? (
+                      <ActivityIndicator size="small" color={colors.primary} />
+                    ) : (
+                      <FileText
+                        size={14}
+                        color={extractedVoiceText ? colors.status.success : colors.primary}
+                        strokeWidth={2.2}
+                      />
+                    )}
+                    <Text
+                      style={[
+                        styles.extractVoiceBtnText,
+                        Boolean(extractedVoiceText) && styles.extractVoiceBtnDoneText,
+                      ]}
+                    >
+                      {isExtractingVoice
+                        ? (extractProgressLabel || t('orderDetails.extractingVoiceText'))
+                        : extractedVoiceText
+                        ? t('orderDetails.extractedVoiceBadge')
+                        : t('orderDetails.extractVoiceTextBtn')}
+                    </Text>
+                  </Pressable>
+
+                  {displayVoiceText ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isPlayingExtractedTts
+                          ? t('orderDetails.stopTts')
+                          : t('orderDetails.readExtractedTextBtn')
+                      }
+                      onPress={handleToggleExtractedSpeech}
+                      style={({ pressed }) => [
+                        styles.ttsActionPill,
+                        isPlayingExtractedTts && styles.ttsActionPillActive,
+                        pressed && styles.btnPressed,
+                      ]}
+                    >
+                      {isPlayingExtractedTts ? (
+                        <VolumeX size={14} color={colors.textInverse} strokeWidth={2.3} />
+                      ) : (
+                        <Volume2 size={14} color={colors.primary} strokeWidth={2.3} />
+                      )}
+                      <Text
+                        style={[
+                          styles.ttsActionPillText,
+                          isPlayingExtractedTts && styles.ttsActionPillTextActive,
+                        ]}
+                      >
+                        {isPlayingExtractedTts
+                          ? t('orderDetails.stopTts')
+                          : t('orderDetails.readExtractedTextBtn')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {voiceExtractNotice && !displayVoiceText ? (
+                  <Text
+                    style={[
+                      styles.voiceExtractNoticeText,
+                      { textAlign: isRTL ? 'right' : 'left' },
+                    ]}
+                  >
+                    {voiceExtractNotice}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
 
@@ -727,7 +912,7 @@ export const OrderDetailsModal = ({
                         resizeMode="cover"
                       />
                       <View style={styles.photoZoomOverlay}>
-                        <Maximize2 size={14} color={colors.textInverse} strokeWidth={2.4} />
+                        <Maximize2 size={11} color={colors.textInverse} strokeWidth={2.2} />
                       </View>
                     </Pressable>
                   ))}
@@ -832,8 +1017,13 @@ export const OrderDetailsModal = ({
           </ScrollView>
 
           {/* Action Footer Bar */}
+          {(() => {
+            const isOwnOrder = isUserOwnRequest(activeOrder, user);
+            const canShowMakeOffer =
+              !isCompleted && !isCanceled && status === 'open' && Boolean(onMakeOffer) && !isOwnOrder;
+            return (
           <View style={[styles.sheetFooterBar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            {!isCompleted && !isCanceled && status === 'open' && onMakeOffer ? (
+            {canShowMakeOffer ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('marketplace.makeOfferBtn')}
@@ -870,15 +1060,15 @@ export const OrderDetailsModal = ({
                 }}
                 style={({ pressed }) => [
                   styles.primaryTrackBtn,
-                  !onMakeOffer && styles.primaryTrackBtnSolo,
+                  !canShowMakeOffer && styles.primaryTrackBtnSolo,
                   pressed && styles.primaryTrackBtnPressed,
                 ]}
               >
-                <Compass size={17} color={onMakeOffer && status === 'open' ? colors.primaryDark : colors.textInverse} strokeWidth={2.2} />
+                <Compass size={17} color={canShowMakeOffer ? colors.primaryDark : colors.textInverse} strokeWidth={2.2} />
                 <Text
                   style={[
                     styles.primaryTrackBtnText,
-                    onMakeOffer && status === 'open' && styles.secondaryTrackBtnText,
+                    canShowMakeOffer && styles.secondaryTrackBtnText,
                   ]}
                 >
                   {t('orderDetails.trackLiveBtn')}
@@ -905,6 +1095,8 @@ export const OrderDetailsModal = ({
               </Pressable>
             ) : null}
           </View>
+            );
+          })()}
         </View>
       </View>
 
@@ -1204,6 +1396,12 @@ const createStyles = (colors) => StyleSheet.create({
     color: colors.textPrimary,
     lineHeight: 18,
   },
+  voiceExtractNoticeText: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    marginTop: spacing.xs,
+    lineHeight: 18,
+  },
   photosTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1253,14 +1451,44 @@ const createStyles = (colors) => StyleSheet.create({
   },
   photoZoomOverlay: {
     position: 'absolute',
-    bottom: 4,
-    right: 4,
-    width: spacing.minTouchTarget,
-    height: spacing.minTouchTarget,
-    borderRadius: spacing.minTouchTarget / 2,
+    bottom: 5,
+    right: 5,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     backgroundColor: colors.overlay,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  voiceExtractRow: {
+    marginTop: spacing.xs,
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  extractVoiceBtn: {
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.full,
+    backgroundColor: colors.primaryBg,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  extractVoiceBtnDone: {
+    backgroundColor: colors.status.successBg,
+    borderColor: colors.status.successBorder,
+  },
+  extractVoiceBtnText: {
+    ...typography.caption,
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  extractVoiceBtnDoneText: {
+    color: colors.status.success,
   },
   sectionHeaderTitle: {
     ...typography.bodyMedium,

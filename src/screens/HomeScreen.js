@@ -23,6 +23,7 @@ import { spacing, radius } from '../theme/spacing';
 import { typography } from '../theme/typography';
 import { useLocalization } from '../context/LocalizationContext';
 import { useAuth } from '../context/AuthContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { BottomTabBar } from '../components/common/BottomTabBar';
 import { CreateRequestModal } from '../components/common/CreateRequestModal';
 import { OrderDetailsModal } from '../components/common/OrderDetailsModal';
@@ -39,6 +40,7 @@ import { notificationService } from '../services/notificationService';
 import { messageService } from '../services/messageService';
 import { subscribeRealtimeEvents } from '../components/common/LiveToastBanner';
 import { analyzeServiceRequest } from '../ai/localAssistantBrain';
+import { extractRequesterId, isUserOwnRequest } from '../utils/requestOwnership';
 import {
   SERVICE_CATEGORIES,
   getCategoryEntry,
@@ -129,6 +131,7 @@ export const HomeScreen = ({ navigation }) => {
   const isFocused = useIsFocused();
   const { t, isRTL } = useLocalization();
   const { user, requireAuth, showAuthModal } = useAuth();
+  const { showMyRequestsOnMap, showMyRequestsInFeed } = usePreferences();
   const { colors: themeColors } = useTheme();
   const colors = themeColors || defaultColors;
   const currentColors = colors;
@@ -314,6 +317,8 @@ export const HomeScreen = ({ navigation }) => {
                 r.requester?.name ||
                 t('orderDetails.requesterLabel'),
               requesterPhone: r.requesterPhone || r.requester?.phone || '',
+              requesterId: extractRequesterId(r),
+              isOwnRequest: isUserOwnRequest(r, user),
               status: r.status || 'open',
               myOfferStatus,
               isAcceptedByMe,
@@ -395,6 +400,8 @@ export const HomeScreen = ({ navigation }) => {
       helperAvatar: item.requesterAvatar || '',
       requesterName: item.requesterName || t('orderDetails.requesterLabel'),
       requesterPhone: item.requesterPhone || '',
+      requesterId: item.requesterId || '',
+      isOwnRequest: Boolean(item.isOwnRequest),
       rating: '5.0',
       price: `${item.budgetMin || 100} - ${item.budgetMax || 250}`,
       budgetMin: item.budgetMin || 100,
@@ -421,6 +428,7 @@ export const HomeScreen = ({ navigation }) => {
   };
 
   const handleOpenMakeOffer = (item) => {
+    if (isUserOwnRequest(item, user)) return;
     requireAuth(() => {
       if (user?.role === 'craftsman' && user?.accountStatus === 'pending_approval') {
         alert(t('auth.pendingApprovalNote'));
@@ -432,6 +440,10 @@ export const HomeScreen = ({ navigation }) => {
         title: item.title || item.serviceName,
         serviceName: item.serviceName || item.title,
         category: item.category,
+        requesterId: item.requesterId || extractRequesterId(item),
+        requester: item.requester || null,
+        requesterPhone: item.requesterPhone || '',
+        isOwnRequest: Boolean(item.isOwnRequest || isUserOwnRequest(item, user)),
         budgetMin: item.budgetMin || 120,
         budgetMax: item.budgetMax || 250,
         budget: { min: item.budgetMin || 120, max: item.budgetMax || 250 },
@@ -458,16 +470,26 @@ export const HomeScreen = ({ navigation }) => {
     []
   );
 
+  const visibleFeedRequests = useMemo(() => {
+    if (showMyRequestsInFeed) return availableRequests;
+    return availableRequests.filter((r) => !isUserOwnRequest(r, user));
+  }, [availableRequests, showMyRequestsInFeed, user]);
+
+  const visibleHomeMapRequests = useMemo(() => {
+    if (showMyRequestsOnMap) return availableRequests;
+    return availableRequests.filter((r) => !isUserOwnRequest(r, user));
+  }, [availableRequests, showMyRequestsOnMap, user]);
+
   // Real Live Counts per Category computed from MongoDB Requests
   const categoryCounts = useMemo(() => {
     const counts = {};
     SERVICE_CATEGORIES.forEach((c) => {
-      counts[c.id] = availableRequests.filter((r) =>
+      counts[c.id] = visibleFeedRequests.filter((r) =>
         matchesRequestCategory(r, c.id, '', t)
       ).length;
     });
     return counts;
-  }, [availableRequests, t]);
+  }, [visibleFeedRequests, t]);
 
   // Official 4 Main Service Categories with Sub-Services
   const categories = useMemo(
@@ -498,7 +520,7 @@ export const HomeScreen = ({ navigation }) => {
   // Real Coverage Radar Telemetry (100% computed from MongoDB providers & requests)
   const coverageStats = useMemo(() => {
     const respondersCount = liveProviders.length;
-    const requestsCount = availableRequests.length;
+    const requestsCount = visibleHomeMapRequests.length;
     const avgRating =
       respondersCount > 0
         ? (
@@ -508,7 +530,7 @@ export const HomeScreen = ({ navigation }) => {
         : '—';
 
     const rawZones = [
-      ...availableRequests.map((r) => (r.location || '').split('،')[0].split(',')[0].trim()),
+      ...visibleHomeMapRequests.map((r) => (r.location || '').split('،')[0].split(',')[0].trim()),
       ...liveProviders.map((p) => (p.location || '').split('،')[0].split(',')[0].trim()),
     ].filter(Boolean);
     const uniqueZones = [...new Set(rawZones)].slice(0, 3);
@@ -516,14 +538,14 @@ export const HomeScreen = ({ navigation }) => {
       uniqueZones.length > 0 ? uniqueZones.join(' · ') : t('premiumHome.locationDefault');
 
     const mapCenter =
-      availableRequests[0]?.lat && availableRequests[0]?.lng
-        ? [availableRequests[0].lat, availableRequests[0].lng]
+      visibleHomeMapRequests[0]?.lat && visibleHomeMapRequests[0]?.lng
+        ? [visibleHomeMapRequests[0].lat, visibleHomeMapRequests[0].lng]
         : liveProviders[0]?.lat && liveProviders[0]?.lng
         ? [liveProviders[0].lat, liveProviders[0].lng]
         : [31.1107, 30.9388];
 
     return { respondersCount, requestsCount, avgRating, zonesText, mapCenter };
-  }, [liveProviders, availableRequests, t]);
+  }, [liveProviders, visibleFeedRequests, visibleHomeMapRequests, t]);
 
   // Filter Chips for Latest Requests Header
   const filterChips = useMemo(
@@ -540,7 +562,7 @@ export const HomeScreen = ({ navigation }) => {
 
   // Filtered requests based on search, category/sub-service matching, and section filter
   const filteredRequests = useMemo(() => {
-    return availableRequests.filter((r) => {
+    return visibleFeedRequests.filter((r) => {
       const query = searchQuery.trim().toLowerCase();
       const matchSearch =
         query === '' ||
@@ -557,7 +579,7 @@ export const HomeScreen = ({ navigation }) => {
 
       return matchSearch && matchCategory && matchFilter;
     });
-  }, [availableRequests, searchQuery, activeCategory, activeSubService, requestsFilter, t]);
+  }, [visibleFeedRequests, searchQuery, activeCategory, activeSubService, requestsFilter, t]);
 
   // Dual-Column Bento / Masonry Distribution (وضع العرض بدل الطول)
   const columnA = useMemo(
@@ -1248,7 +1270,7 @@ export const HomeScreen = ({ navigation }) => {
               <RealMapView
                 userLocation={coverageStats.mapCenter}
                 providers={liveProviders}
-                requests={availableRequests}
+                requests={visibleHomeMapRequests}
                 zoom={13}
               />
             </Pressable>
@@ -1437,34 +1459,40 @@ export const HomeScreen = ({ navigation }) => {
             <View style={[styles.bentoMasonryGrid, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
               {/* Column 1 (Left in LTR / Right in RTL) */}
               <View style={styles.bentoColumn}>
-                {columnA.map((item) => (
-                  <BentoCard
-                    key={item.id}
-                    item={item}
-                    t={t}
-                    isRTL={isRTL}
-                    styles={styles}
-                    colors={colors}
-                    onPress={() => handleOpenRequestDetails(item)}
-                    onMakeOffer={() => handleOpenMakeOffer(item)}
-                  />
-                ))}
+                {columnA.map((item) => {
+                  const isOwn = isUserOwnRequest(item, user);
+                  return (
+                    <BentoCard
+                      key={item.id}
+                      item={isOwn ? { ...item, isOwnRequest: true } : item}
+                      t={t}
+                      isRTL={isRTL}
+                      styles={styles}
+                      colors={colors}
+                      onPress={() => handleOpenRequestDetails(item)}
+                      onMakeOffer={isOwn ? undefined : () => handleOpenMakeOffer(item)}
+                    />
+                  );
+                })}
               </View>
 
               {/* Column 2 (Right in LTR / Left in RTL) */}
               <View style={styles.bentoColumn}>
-                {columnB.map((item) => (
-                  <BentoCard
-                    key={item.id}
-                    item={item}
-                    t={t}
-                    isRTL={isRTL}
-                    styles={styles}
-                    colors={colors}
-                    onPress={() => handleOpenRequestDetails(item)}
-                    onMakeOffer={() => handleOpenMakeOffer(item)}
-                  />
-                ))}
+                {columnB.map((item) => {
+                  const isOwn = isUserOwnRequest(item, user);
+                  return (
+                    <BentoCard
+                      key={item.id}
+                      item={isOwn ? { ...item, isOwnRequest: true } : item}
+                      t={t}
+                      isRTL={isRTL}
+                      styles={styles}
+                      colors={colors}
+                      onPress={() => handleOpenRequestDetails(item)}
+                      onMakeOffer={isOwn ? undefined : () => handleOpenMakeOffer(item)}
+                    />
+                  );
+                })}
               </View>
             </View>
           )}
@@ -1586,7 +1614,10 @@ export const HomeScreen = ({ navigation }) => {
         onClose={() => setOrderDetailsVisible(false)}
         navigation={navigation}
         onMakeOffer={
-          selectedOrderDetails?.myOfferStatus || selectedOrderDetails?.isAcceptedByMe || selectedOrderDetails?.status !== 'open'
+          isUserOwnRequest(selectedOrderDetails, user) ||
+          selectedOrderDetails?.myOfferStatus ||
+          selectedOrderDetails?.isAcceptedByMe ||
+          selectedOrderDetails?.status !== 'open'
             ? undefined
             : (ord) => handleOpenMakeOffer(ord)
         }
@@ -2000,7 +2031,13 @@ const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => 
       </View>
       </Pressable>
 
-      {item.isAcceptedByMe || item.myOfferStatus === 'accepted' ? (
+      {item.isOwnRequest ? (
+        <View style={styles.bentoOwnRequestPill}>
+          <Text style={styles.bentoOwnRequestText}>
+            {t('marketplace.myPublishedRequestBadge')}
+          </Text>
+        </View>
+      ) : item.isAcceptedByMe || item.myOfferStatus === 'accepted' ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('marketplace.openActiveRouteBtn')}
@@ -3179,6 +3216,23 @@ const createStyles = (colors) =>
     fontSize: 11.5,
     fontWeight: '700',
     color: colors.primaryDark,
+  },
+  bentoOwnRequestPill: {
+    marginTop: spacing.sm,
+    minHeight: spacing.minTouchTarget,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+  },
+  bentoOwnRequestText: {
+    ...typography.caption,
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
   },
   locationWrap: {
     flexDirection: 'row',

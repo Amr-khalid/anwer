@@ -118,6 +118,7 @@ export const RealMapView = ({
   onSelectProvider,
   onSelectRequest,
   onRouteCalculated,
+  onCenterChange = null,
   mapLayer = 'natural', // 'natural' | 'hot'
   flyToLocation = null, // [lat, lng]
   zoom = 15,
@@ -137,6 +138,21 @@ export const RealMapView = ({
     }
   };
 
+  const buildFlyToMessage = (target) => {
+    if (!target) return null;
+    const isObj = typeof target === 'object' && !Array.isArray(target);
+    const lat = Number(isObj ? target.lat : target[0]);
+    const lng = Number(isObj ? target.lng : target[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    return {
+      type: 'FLY_TO',
+      lat,
+      lng,
+      zoom: isObj ? target.zoom || 16 : 16,
+      label: isObj ? target.label || null : null,
+    };
+  };
+
   const themePayload = useMemo(
     () => buildMapThemePayload(currentColors, isDark),
     [currentColors, isDark]
@@ -151,6 +167,11 @@ export const RealMapView = ({
     selectedProviderId,
     selectedRequestId,
     themePayload,
+    flyToLocation,
+    onSelectProvider,
+    onSelectRequest,
+    onRouteCalculated,
+    onCenterChange,
   };
 
   // Generate interactive Leaflet HTML (only rebuilds if zoom changes; layer & theme sync live without reload)
@@ -518,6 +539,7 @@ export const RealMapView = ({
     var providersData = ${providersJson};
     var requestsData = ${requestsJson};
     var userPos = [${userLat}, ${userLng}];
+    var trackCenterEnabled = ${snap.onCenterChange ? 'true' : 'false'};
     var map, currentTileLayer, tileLayers, markersGroup, activeRouteGroup, userMarker;
     var markerMap = {}, requestMarkerMap = {};
     var vehicleAnimTimer = null, vehicleMarker = null, drawnRouteKey = '';
@@ -769,6 +791,25 @@ export const RealMapView = ({
       activeRouteGroup = L.layerGroup().addTo(map);
       markersGroup = L.layerGroup().addTo(map);
 
+      var lastCenterEmitTs = 0;
+      function emitMapCenter(forceNow) {
+        if (!trackCenterEnabled || !map) return;
+        var now = Date.now();
+        if (!forceNow && now - lastCenterEmitTs < 75) return;
+        lastCenterEmitTs = now;
+        var c = map.getCenter();
+        if (c && isFinite(c.lat) && isFinite(c.lng)) {
+          sendToApp({ type: 'MAP_CENTER_CHANGED', lat: c.lat, lng: c.lng });
+        }
+      }
+      map.on('move', function() { emitMapCenter(false); });
+      map.on('moveend', function() { emitMapCenter(true); });
+      map.on('click', function(e) {
+        if (trackCenterEnabled && e && e.latlng) {
+          map.panTo(e.latlng, { animate: true, duration: 0.35 });
+        }
+      });
+
       renderMarkers();
       syncActiveRoute(true);
     }
@@ -964,6 +1005,9 @@ export const RealMapView = ({
         if (!data || !data.type) return;
 
         if (data.type === 'SYNC_DATA') {
+          if (typeof data.trackCenter === 'boolean') {
+            trackCenterEnabled = data.trackCenter;
+          }
           if (Array.isArray(data.userLocation) && data.userLocation.length === 2) {
             userPos = data.userLocation;
             if (userMarker) userMarker.setLatLng(userPos);
@@ -1027,6 +1071,55 @@ export const RealMapView = ({
 </html>`;
   }, [mapLayer, zoom]);
 
+  const dispatchMapEvent = (data) => {
+    if (!data || !data.type) return;
+    const snap = latestStateRef.current;
+    if (data.type === 'SELECT_PROVIDER' && snap.onSelectProvider) {
+      snap.onSelectProvider(data.providerId);
+    } else if (data.type === 'SELECT_REQUEST' && snap.onSelectRequest) {
+      snap.onSelectRequest(data.requestId);
+    } else if (data.type === 'ROUTE_CALCULATED' && snap.onRouteCalculated) {
+      snap.onRouteCalculated({
+        providerId: data.providerId,
+        distanceKm: data.distanceKm,
+        durationMin: data.durationMin,
+        originLat: data.originLat ?? null,
+        originLng: data.originLng ?? null,
+        routeGeometry: Array.isArray(data.routeGeometry) ? data.routeGeometry : null,
+      });
+    } else if (
+      data.type === 'MAP_CENTER_CHANGED' &&
+      snap.onCenterChange &&
+      Number.isFinite(Number(data.lat)) &&
+      Number.isFinite(Number(data.lng))
+    ) {
+      snap.onCenterChange([Number(data.lat), Number(data.lng)]);
+    }
+  };
+
+  const syncInitialMapState = () => {
+    const snap = latestStateRef.current;
+    const uLat = snap.userLocation[0];
+    const uLng = snap.userLocation[1];
+    postToMap({
+      type: 'SET_THEME',
+      ...snap.themePayload,
+    });
+    postToMap({
+      type: 'SYNC_DATA',
+      userLocation: snap.userLocation,
+      trackCenter: Boolean(snap.onCenterChange),
+      providers: formatProvidersForMap(snap.providers, uLat, uLng),
+      requests: formatRequestsForMap(snap.requests, uLat, uLng),
+      selectedProviderId: snap.selectedProviderId ? String(snap.selectedProviderId) : null,
+      selectedRequestId: snap.selectedRequestId ? String(snap.selectedRequestId) : null,
+    });
+    const pendingFly = buildFlyToMessage(snap.flyToLocation);
+    if (pendingFly) {
+      postToMap(pendingFly);
+    }
+  };
+
   // Listen to postMessage from the iframe on Web platform
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -1035,50 +1128,19 @@ export const RealMapView = ({
       try {
         const data =
           typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-        if (!data || !data.type) return;
-
-        if (data.type === 'SELECT_PROVIDER' && onSelectProvider) {
-          onSelectProvider(data.providerId);
-        } else if (data.type === 'SELECT_REQUEST' && onSelectRequest) {
-          onSelectRequest(data.requestId);
-        } else if (data.type === 'ROUTE_CALCULATED' && onRouteCalculated) {
-          onRouteCalculated({
-            providerId: data.providerId,
-            distanceKm: data.distanceKm,
-            durationMin: data.durationMin,
-            originLat: data.originLat ?? null,
-            originLng: data.originLng ?? null,
-            routeGeometry: Array.isArray(data.routeGeometry) ? data.routeGeometry : null,
-          });
-        }
+        dispatchMapEvent(data);
       } catch (err) {}
     };
 
     window.addEventListener('message', handleWebMessage);
     return () => window.removeEventListener('message', handleWebMessage);
-  }, [onSelectProvider, onSelectRequest, onRouteCalculated]);
+  }, []);
 
   // Handle flyTo updates from parent
   useEffect(() => {
-    if (!flyToLocation) return;
-    const isObj = typeof flyToLocation === 'object' && !Array.isArray(flyToLocation);
-    const targetLat = isObj ? flyToLocation.lat : flyToLocation[0];
-    const targetLng = isObj ? flyToLocation.lng : flyToLocation[1];
-    const targetLabel = isObj ? flyToLocation.label : null;
-    const targetZoom = isObj ? (flyToLocation.zoom || 16) : 16;
-
-    const msg = JSON.stringify({
-      type: 'FLY_TO',
-      lat: targetLat,
-      lng: targetLng,
-      zoom: targetZoom,
-      label: targetLabel,
-    });
-
-    if (Platform.OS === 'web' && iframeRef.current && iframeRef.current.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(msg, '*');
-    } else if (webViewRef.current && webViewRef.current.postMessage) {
-      webViewRef.current.postMessage(msg);
+    const flyMsg = buildFlyToMessage(flyToLocation);
+    if (flyMsg) {
+      postToMap(flyMsg);
     }
   }, [flyToLocation]);
 
@@ -1089,26 +1151,21 @@ export const RealMapView = ({
     postToMap({
       type: 'SYNC_DATA',
       userLocation,
+      trackCenter: Boolean(onCenterChange),
       providers: formatProvidersForMap(providers, userLat, userLng),
       requests: formatRequestsForMap(requests, userLat, userLng),
       selectedProviderId: selectedProviderId ? String(selectedProviderId) : null,
       selectedRequestId: selectedRequestId ? String(selectedRequestId) : null,
     });
-  }, [userLocation, providers, requests, selectedProviderId, selectedRequestId]);
+  }, [userLocation, providers, requests, selectedProviderId, selectedRequestId, Boolean(onCenterChange)]);
 
   // Handle map layer changes
   useEffect(() => {
     if (!mapLayer) return;
-    const msg = JSON.stringify({
+    postToMap({
       type: 'SWITCH_LAYER',
       layer: mapLayer,
     });
-
-    if (Platform.OS === 'web' && iframeRef.current && iframeRef.current.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(msg, '*');
-    } else if (webViewRef.current && webViewRef.current.postMessage) {
-      webViewRef.current.postMessage(msg);
-    }
   }, [mapLayer]);
 
   // Handle real-time Dark / Light theme sync on Map without resetting pan/zoom
@@ -1127,23 +1184,7 @@ export const RealMapView = ({
           ref={iframeRef}
           title="Interactive Map"
           srcDoc={mapHtml}
-          onLoad={() => {
-            const snap = latestStateRef.current;
-            const uLat = snap.userLocation[0];
-            const uLng = snap.userLocation[1];
-            postToMap({
-              type: 'SET_THEME',
-              ...snap.themePayload,
-            });
-            postToMap({
-              type: 'SYNC_DATA',
-              userLocation: snap.userLocation,
-              providers: formatProvidersForMap(snap.providers, uLat, uLng),
-              requests: formatRequestsForMap(snap.requests, uLat, uLng),
-              selectedProviderId: snap.selectedProviderId ? String(snap.selectedProviderId) : null,
-              selectedRequestId: snap.selectedRequestId ? String(snap.selectedRequestId) : null,
-            });
-          }}
+          onLoad={syncInitialMapState}
           style={{
             width: '100%',
             height: '100%',
@@ -1164,25 +1205,11 @@ export const RealMapView = ({
           originWhitelist={['*']}
           javaScriptEnabled={true}
           domStorageEnabled={true}
+          onLoadEnd={syncInitialMapState}
           onMessage={(event) => {
             try {
               const data = JSON.parse(event.nativeEvent.data);
-              if (!data || !data.type) return;
-
-              if (data.type === 'SELECT_PROVIDER' && onSelectProvider) {
-                onSelectProvider(data.providerId);
-              } else if (data.type === 'SELECT_REQUEST' && onSelectRequest) {
-                onSelectRequest(data.requestId);
-              } else if (data.type === 'ROUTE_CALCULATED' && onRouteCalculated) {
-                onRouteCalculated({
-                  providerId: data.providerId,
-                  distanceKm: data.distanceKm,
-                  durationMin: data.durationMin,
-                  originLat: data.originLat ?? null,
-                  originLng: data.originLng ?? null,
-                  routeGeometry: Array.isArray(data.routeGeometry) ? data.routeGeometry : null,
-                });
-              }
+              dispatchMapEvent(data);
             } catch (e) {}
           }}
           style={styles.webView}

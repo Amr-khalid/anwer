@@ -20,6 +20,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useLocalization } from '../../context/LocalizationContext';
 import { useAuth } from '../../context/AuthContext';
 import { offerService } from '../../services/offerService';
+import { isUserOwnRequest } from '../../utils/requestOwnership';
 import {
   X,
   Check,
@@ -53,6 +54,7 @@ export const MakeOfferModal = ({
   const [phone, setPhone] = useState(user?.phone || '01012345678');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const isOwnRequest = useMemo(() => isUserOwnRequest(request, user), [request, user]);
 
   useEffect(() => {
     if (user?.phone) {
@@ -82,6 +84,10 @@ export const MakeOfferModal = ({
   const handleSubmit = async () => {
     if (isSubmitting) return;
     setErrorMessage('');
+    if (isOwnRequest) {
+      setErrorMessage(t('makeOfferModal.cannotBidOwnRequest'));
+      return;
+    }
     const numPrice = Number(price);
     if (!numPrice || numPrice <= 0) {
       setErrorMessage(t('makeOfferModal.priceRequired'));
@@ -146,6 +152,12 @@ export const MakeOfferModal = ({
         const res = await offerService.submitOffer(offerData);
         if (res) submittedResult = res;
       } catch (e) {
+        const errMsg = String(e?.message || '');
+        if (errMsg && (errMsg.includes('نشره بنفسك') || errMsg.includes('HTTP error 400'))) {
+          setIsSubmitting(false);
+          setErrorMessage(t('makeOfferModal.cannotBidOwnRequest'));
+          return;
+        }
         // Keep optimistic fallback if network hiccupped so UI doesn't deadlock
       }
 
@@ -203,10 +215,12 @@ export const MakeOfferModal = ({
           </View>
 
           {/* Error Banner */}
-          {errorMessage ? (
+          {(errorMessage || isOwnRequest) ? (
             <View style={styles.errorBanner}>
               <AlertCircle size={18} color={colors.status.emergency} strokeWidth={2.2} />
-              <Text style={styles.errorBannerText}>{errorMessage}</Text>
+              <Text style={styles.errorBannerText}>
+                {errorMessage || t('makeOfferModal.cannotBidOwnRequest')}
+              </Text>
             </View>
           ) : null}
 
@@ -354,11 +368,11 @@ export const MakeOfferModal = ({
               accessibilityRole="button"
               accessibilityLabel={t('makeOfferModal.submitBtn')}
               onPress={handleSubmit}
-              disabled={isSubmitting}
+              disabled={isSubmitting || isOwnRequest}
               style={({ pressed }) => [
                 styles.submitButton,
                 pressed && styles.submitButtonPressed,
-                isSubmitting && styles.btnDisabled,
+                (isSubmitting || isOwnRequest) && styles.btnDisabled,
               ]}
             >
               {isSubmitting ? (

@@ -2,6 +2,12 @@
 // Governed by AGENTS.md & GEMINI.md - Zero Hardcoded Strings, Zero Raw Colors, Executive Polish
 
 import { Platform } from 'react-native';
+import { requestService } from '../services/requestService';
+import {
+  decodeAudioTo16kMono,
+  formatTranscriptProfessionally,
+  transcribeAudioWithLocalWhisper,
+} from './whisperClient';
 
 /**
  * Compresses an image data URI or file to a maximum dimension and quality
@@ -72,9 +78,89 @@ export function detectLanguage(text) {
   return arabicRegex.test(text) ? 'ar' : 'en';
 }
 
+// Pre-warm Web Speech voices cache on browser load so natural voices are ready on first click
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  try {
+    window.speechSynthesis.getVoices();
+    if (typeof window.speechSynthesis.addEventListener === 'function') {
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        try {
+          window.speechSynthesis.getVoices();
+        } catch (_) {}
+      });
+    }
+  } catch (_) {}
+}
+
 /**
- * High-Clarity Pure Female Text-to-Speech (TTS) Engine
- * Automatically picks the best female voice per language with balanced pitch and rate
+ * Normalizes written text so TTS pauses naturally between clauses and titles
+ */
+function formatSpeechText(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/\r?\n+/g, '. ')
+    .replace(/[|•·]/g, '، ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Scores and selects the softest, clearest natural voice per language
+ */
+function pickSoftClearVoice(allVoices = [], lang = 'ar') {
+  if (!Array.isArray(allVoices) || allVoices.length === 0) return null;
+
+  const maleOrHarshTokens = ['naayf', 'hamed', 'tariq', 'maged', 'david', 'mark', 'george', 'daniel', 'rishi'];
+  const arSoftTokens = ['salma', 'zariyah', 'hoda', 'laila', 'zeina', 'amina', 'fatima', 'noura', 'rana', 'layla', 'mariam', 'female'];
+  const enSoftTokens = ['aria', 'jenny', 'samantha', 'emma', 'olivia', 'sara', 'karen', 'victoria', 'zira', 'female'];
+  const softTokens = lang === 'ar' ? arSoftTokens : enSoftTokens;
+
+  const matching = allVoices.filter((v) => v?.lang && v.lang.toLowerCase().startsWith(lang));
+  if (matching.length === 0) return null;
+
+  let bestVoice = matching[0];
+  let bestScore = -999;
+
+  for (const voice of matching) {
+    const name = String(voice.name || '').toLowerCase();
+    const vLang = String(voice.lang || '').toLowerCase();
+    let score = 0;
+
+    if (name.includes('natural') || name.includes('neural') || name.includes('online')) score += 6;
+    if (softTokens.some((tok) => name.includes(tok))) score += 5;
+    if (name.includes('google') || name.includes('microsoft') || name.includes('apple')) score += 2;
+    if (lang === 'ar' && (vLang === 'ar-eg' || vLang === 'ar-sa')) score += 2;
+    if (lang === 'en' && vLang === 'en-us') score += 2;
+    if (maleOrHarshTokens.some((tok) => name.includes(tok))) score -= 6;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestVoice = voice;
+    }
+  }
+
+  return bestVoice;
+}
+
+/**
+ * Builds combined narration text from Request Title & Description without duplication
+ */
+export function buildTitleAndDescriptionSpeech(title = '', description = '', titlePrefix = '', descPrefix = '') {
+  const cleanTitle = String(title || '').trim();
+  const cleanDesc = String(description || '').trim();
+  const parts = [];
+  if (cleanTitle) {
+    parts.push(titlePrefix ? `${titlePrefix} ${cleanTitle}` : cleanTitle);
+  }
+  if (cleanDesc && cleanDesc !== cleanTitle) {
+    parts.push(descPrefix ? `${descPrefix} ${cleanDesc}` : cleanDesc);
+  }
+  return parts.join('. ');
+}
+
+/**
+ * High-Clarity Soft Natural Text-to-Speech (TTS) Engine
+ * Automatically picks the clearest natural voice per language with gentle warmth and unhurried cadence
  */
 export function speakText(text, { onStart, onEnd, onError } = {}) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -85,50 +171,22 @@ export function speakText(text, { onStart, onEnd, onError } = {}) {
   try {
     window.speechSynthesis.cancel();
 
-    if (!text || !text.trim()) {
+    const prepared = formatSpeechText(text);
+    if (!prepared) {
       if (onEnd) onEnd();
       return () => {};
     }
 
-    const lang = detectLanguage(text);
+    const lang = detectLanguage(prepared);
     const targetLang = lang === 'ar' ? 'ar-EG' : 'en-US';
-    const utterance = new SpeechSynthesisUtterance(text.trim());
+    const utterance = new SpeechSynthesisUtterance(prepared);
     utterance.lang = targetLang;
-    utterance.rate = 0.95; // Calm, clear executive pace
-    utterance.pitch = 1.05; // Slight female pitch elevation
+    utterance.rate = 0.88; // Unhurried, clear & calm cadence
+    utterance.pitch = 1.02; // Gentle, soft & natural tone
+    utterance.volume = 0.96;
 
-    // Female voice filtering
     const allVoices = window.speechSynthesis.getVoices() || [];
-    let selectedVoice = null;
-
-    if (lang === 'ar') {
-      selectedVoice =
-        allVoices.find(
-          (v) =>
-            v.lang.startsWith('ar') &&
-            (v.name.toLowerCase().includes('hoda') ||
-              v.name.toLowerCase().includes('salma') ||
-              v.name.toLowerCase().includes('laila') ||
-              v.name.toLowerCase().includes('zeina') ||
-              v.name.toLowerCase().includes('female'))
-        ) ||
-        allVoices.find((v) => v.lang.startsWith('ar')) ||
-        null;
-    } else {
-      selectedVoice =
-        allVoices.find(
-          (v) =>
-            v.lang.startsWith('en') &&
-            (v.name.toLowerCase().includes('samantha') ||
-              v.name.toLowerCase().includes('karen') ||
-              v.name.toLowerCase().includes('zira') ||
-              v.name.toLowerCase().includes('victoria') ||
-              v.name.toLowerCase().includes('female'))
-        ) ||
-        allVoices.find((v) => v.lang.startsWith('en')) ||
-        null;
-    }
-
+    const selectedVoice = pickSoftClearVoice(allVoices, lang);
     if (selectedVoice) {
       utterance.voice = selectedVoice;
     }
@@ -163,8 +221,9 @@ export function stopSpeaking() {
 
 /**
  * Speech-to-Text (STT) Recognition Initializer
+ * Captures live final + interim spoken segments cleanly and flushes buffered speech on stop.
  */
-export function startSpeechRecognition(onResult, onError, onEnd) {
+export function startSpeechRecognition(onResult, onError, onEnd, options = {}) {
   if (typeof window === 'undefined') return null;
 
   const SpeechRecognition =
@@ -172,35 +231,100 @@ export function startSpeechRecognition(onResult, onError, onEnd) {
 
   if (!SpeechRecognition) return null;
 
+  const lang = options.lang || (options.locale === 'en' ? 'en-US' : 'ar-EG');
+
   try {
     const recognition = new SpeechRecognition();
-    recognition.lang = 'ar-EG';
+    recognition.lang = lang;
     recognition.continuous = true;
-    recognition.interimResults = false;
+    recognition.interimResults = true;
+
+    let finalSegments = [];
+    let latestInterim = '';
+    let stoppedByCaller = false;
+    let resolveStopPromise = null;
+
+    const getAccumulatedText = () =>
+      [...finalSegments, latestInterim]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 
     recognition.onresult = (event) => {
-      let finalTranscript = '';
+      let interimChunk = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcriptPiece = String(event.results[i]?.[0]?.transcript || '').trim();
+        if (!transcriptPiece) continue;
         if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript + ' ';
+          finalSegments.push(transcriptPiece);
+        } else {
+          interimChunk += (interimChunk ? ' ' : '') + transcriptPiece;
         }
       }
-      if (finalTranscript.trim() && onResult) {
-        onResult(finalTranscript.trim());
+      latestInterim = interimChunk;
+      const fullText = getAccumulatedText();
+      if (onResult && fullText) {
+        onResult(fullText);
       }
     };
 
-    if (onError) recognition.onerror = onError;
-    if (onEnd) recognition.onend = onEnd;
+    recognition.onerror = (err) => {
+      if (stoppedByCaller || err?.error === 'aborted') return;
+      if (onError) onError(err);
+    };
+
+    recognition.onend = () => {
+      if (stoppedByCaller) {
+        if (resolveStopPromise) {
+          const resolver = resolveStopPromise;
+          resolveStopPromise = null;
+          resolver(getAccumulatedText());
+        }
+        if (onEnd) onEnd();
+        return;
+      }
+      // Browser SpeechRecognition can stop after brief silence while MediaRecorder is still recording;
+      // seamlessly resume to avoid dropping subsequent spoken sentences.
+      try {
+        if (latestInterim) {
+          finalSegments.push(latestInterim);
+          latestInterim = '';
+        }
+        recognition.start();
+      } catch (_) {
+        if (onEnd) onEnd();
+      }
+    };
 
     recognition.start();
 
     return {
+      getTranscript: getAccumulatedText,
       stop: () => {
+        stoppedByCaller = true;
         try {
           recognition.stop();
-        } catch (e) {}
+        } catch (_) {}
       },
+      stopAndFlush: (timeoutMs = 700) =>
+        new Promise((resolve) => {
+          stoppedByCaller = true;
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve(getAccumulatedText());
+          };
+          resolveStopPromise = finish;
+          setTimeout(finish, timeoutMs);
+          try {
+            recognition.stop();
+          } catch (_) {
+            finish();
+          }
+        }),
     };
   } catch (err) {
     if (onError) onError(err);
@@ -209,7 +333,7 @@ export function startSpeechRecognition(onResult, onError, onEnd) {
 }
 
 /**
- * Contextual AI fallback transcription generator
+ * Contextual AI fallback transcription generator (kept for non-voice preview helpers only)
  */
 export function getSmartTranscription(category) {
   switch (category) {
@@ -226,5 +350,109 @@ export function getSmartTranscription(category) {
     default:
       return 'طلب مساعدة ميدانية عاجلة لمعاينة المشكلة وحلها بالمعدات المناسبة في أقرب وقت.';
   }
+}
+
+/**
+ * Extracts spoken transcript strictly from the recorded voice note itself.
+ * Uses Server Whisper/Gemini when configured, otherwise runs Local In-Browser Whisper AI (Xenova/whisper-base).
+ * Never falls back to request description, title, or canned category text.
+ */
+export async function extractVoiceNoteText({
+  audioUri = '',
+  existingTranscription = '',
+  durationSec = 0,
+  locale = 'ar',
+  onProgress = null,
+  forceReExtract = false,
+} = {}) {
+  let detectedDuration = Number(durationSec) || 0;
+  let hasSpeechEnergy = false;
+  let pcm = null;
+
+  const isPlayableAudio =
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    Boolean(audioUri) &&
+    (audioUri.startsWith('data:audio') || audioUri.startsWith('blob:') || audioUri.startsWith('http'));
+
+  if (isPlayableAudio) {
+    try {
+      const decoded = await decodeAudioTo16kMono(audioUri);
+      if (decoded.durationSec > 0) {
+        detectedDuration = decoded.durationSec;
+      }
+      hasSpeechEnergy = decoded.hasSpeechEnergy;
+      pcm = decoded.pcm;
+    } catch (_) {}
+  }
+
+  const saved = formatTranscriptProfessionally(existingTranscription, locale);
+  if (saved && !forceReExtract) {
+    return {
+      text: saved,
+      durationSec: detectedDuration,
+      hasSpeechEnergy: true,
+      source: 'stt',
+    };
+  }
+
+  if (isPlayableAudio && pcm && pcm.length > 0) {
+    if (!hasSpeechEnergy) {
+      return {
+        text: '',
+        durationSec: detectedDuration,
+        hasSpeechEnergy: false,
+        emptyReason: 'silent_audio',
+        source: 'audio_only',
+      };
+    }
+
+    // 1. Optional Cloud Whisper / Gemini endpoint (when server env key is present)
+    if (audioUri.startsWith('data:audio')) {
+      try {
+        if (typeof onProgress === 'function') {
+          onProgress({ stage: 'cloud', percent: 20 });
+        }
+        const serverRes = await requestService.transcribeAudio(audioUri, locale);
+        if (serverRes?.success && serverRes?.text) {
+          const formatted = formatTranscriptProfessionally(serverRes.text, locale);
+          if (formatted) {
+            return {
+              text: formatted,
+              durationSec: detectedDuration,
+              hasSpeechEnergy: true,
+              source: serverRes.provider || 'cloud_ai',
+            };
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Local In-Browser Whisper AI Worker (zero API keys required)
+    try {
+      const whisperText = await transcribeAudioWithLocalWhisper(pcm, {
+        locale,
+        onProgress,
+      });
+      if (whisperText) {
+        return {
+          text: whisperText,
+          durationSec: detectedDuration,
+          hasSpeechEnergy: true,
+          source: 'whisper_ai',
+        };
+      }
+    } catch (err) {
+      console.warn('Local Whisper extraction issue:', err);
+    }
+  }
+
+  return {
+    text: '',
+    durationSec: detectedDuration,
+    hasSpeechEnergy,
+    emptyReason: audioUri ? 'no_stt_for_audio' : 'no_audio',
+    source: 'audio_only',
+  };
 }
 

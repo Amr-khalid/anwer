@@ -32,10 +32,10 @@ const playBtnDim = 44;
 const actionBtnDim = 44;
 const creatorMiniBtnDim = 44;
 const dotDim = 8;
-const barMaxH = 28;
-const barMinH = 6;
+const barMaxH = 30;
+const barMinH = 5;
 const barW = 3.5;
-const waveContainerH = 34;
+const waveContainerH = 36;
 
 export const VoiceWaveform = ({
   mode = 'playback', // 'recording' | 'playback'
@@ -59,77 +59,114 @@ export const VoiceWaveform = ({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { t, isRTL } = useLocalization();
 
-  // Live recording frequency bars state
+  // Live recording & playback frequency bars state (smoothly interpolated)
   const [liveLevels, setLiveLevels] = useState(
     () => Array.from({ length: NUM_BARS }, (_, i) => DEFAULT_AMPLITUDES[i % DEFAULT_AMPLITUDES.length])
   );
+  const smoothedLevelsRef = useRef(
+    Array.from({ length: NUM_BARS }, (_, i) => DEFAULT_AMPLITUDES[i % DEFAULT_AMPLITUDES.length])
+  );
 
-  // Pulse animation for recording indicator beacon
+  // Pulse animation for recording beacon & active play halo
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
-  // Live microphone frequency polling loop during recording
+  // Smooth 30fps live waveform ticker for BOTH recording and active playback
   useEffect(() => {
-    let animId;
+    let intervalId = null;
+    let pulseLoop = null;
     let stepCount = 0;
 
-    if (mode === 'recording' && isRecording) {
-      // Beacon pulse loop
-      Animated.loop(
+    const shouldAnimate =
+      (mode === 'recording' && isRecording) ||
+      (mode === 'playback' && isPlaying);
+
+    if (shouldAnimate) {
+      pulseLoop = Animated.loop(
         Animated.sequence([
           Animated.timing(pulseAnim, {
-            toValue: 0.3,
-            duration: 600,
+            toValue: 0.45,
+            duration: 550,
             useNativeDriver: true,
           }),
           Animated.timing(pulseAnim, {
             toValue: 1,
-            duration: 600,
+            duration: 550,
             useNativeDriver: true,
           }),
         ])
-      ).start();
+      );
+      pulseLoop.start();
 
-      const updateFrame = () => {
-        stepCount++;
-        // Attempt to read real Web Audio frequency levels
-        const realLevels = audioService.getLiveAudioLevels(NUM_BARS);
-        if (realLevels && Array.isArray(realLevels) && realLevels.length === NUM_BARS) {
-          setLiveLevels(realLevels);
-        } else {
-          // Organic speech waveform generator simulation
-          const t = stepCount * 0.18;
-          const simulated = Array.from({ length: NUM_BARS }, (_, i) => {
-            const wave1 = Math.sin(t + i * 0.45);
-            const wave2 = Math.cos(t * 1.3 + i * 0.65);
-            const wave3 = Math.sin(t * 0.7 - i * 0.3);
-            const raw = 0.35 + 0.35 * wave1 + 0.2 * wave2 + 0.1 * wave3;
-            return Math.max(0.15, Math.min(1.0, raw));
-          });
-          setLiveLevels(simulated);
-        }
-        animId = requestAnimationFrame(updateFrame);
-      };
+      intervalId = setInterval(() => {
+        stepCount += 1;
+        const realLevels =
+          mode === 'recording'
+            ? audioService.getLiveAudioLevels(NUM_BARS)
+            : audioService.getLivePlaybackLevels(NUM_BARS);
 
-      animId = requestAnimationFrame(updateFrame);
+        // Detect whether real analyser actually has active energy above noise floor
+        const hasRealSignal =
+          Array.isArray(realLevels) &&
+          realLevels.length === NUM_BARS &&
+          realLevels.some((v) => v > 0.22);
+
+        const targetLevels = hasRealSignal
+          ? realLevels
+          : Array.from({ length: NUM_BARS }, (_, i) => {
+              const tPhase = stepCount * 0.22;
+              const base = DEFAULT_AMPLITUDES[i % DEFAULT_AMPLITUDES.length];
+              const w1 = Math.sin(tPhase + i * 0.55);
+              const w2 = Math.cos(tPhase * 1.4 - i * 0.42);
+              const w3 = Math.sin(tPhase * 0.8 + i * 0.9);
+              const amp =
+                base * 0.42 +
+                0.28 +
+                0.18 * w1 +
+                0.12 * w2 +
+                0.08 * w3;
+              return Math.max(0.18, Math.min(1.0, amp));
+            });
+
+        // Exponential smoothing (lerp) so bars glide fluidly without jitter
+        const prev = smoothedLevelsRef.current;
+        const next = targetLevels.map((target, idx) => {
+          const prevVal = prev[idx] ?? 0.3;
+          return prevVal + (target - prevVal) * 0.48;
+        });
+        smoothedLevelsRef.current = next;
+        setLiveLevels(next);
+      }, 34);
     } else {
       pulseAnim.setValue(1);
+      smoothedLevelsRef.current = Array.from(
+        { length: NUM_BARS },
+        (_, i) => DEFAULT_AMPLITUDES[i % DEFAULT_AMPLITUDES.length]
+      );
+      setLiveLevels(smoothedLevelsRef.current);
     }
 
     return () => {
-      if (animId) cancelAnimationFrame(animId);
+      if (intervalId) clearInterval(intervalId);
+      if (pulseLoop && typeof pulseLoop.stop === 'function') pulseLoop.stop();
     };
-  }, [mode, isRecording, pulseAnim]);
+  }, [mode, isRecording, isPlaying, pulseAnim]);
 
-  // Handle tap on waveform to seek playback
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const safeCurrentTime =
+    Number.isFinite(currentTime) && currentTime >= 0
+      ? (safeDuration > 0 ? Math.min(currentTime, safeDuration) : currentTime)
+      : 0;
+
+  // Handle tap on waveform to seek playback (flexDirection row-reverse already mirrors index 0 to RTL right)
   const handleSeekPress = (index) => {
-    if (mode !== 'playback' || !onSeek || !duration || duration <= 0) return;
-    const ratio = isRTL ? (NUM_BARS - 1 - index) / (NUM_BARS - 1) : index / (NUM_BARS - 1);
-    const targetSeconds = Math.max(0, Math.min(duration, ratio * duration));
+    if (mode !== 'playback' || !onSeek || safeDuration <= 0) return;
+    const ratio = index / (NUM_BARS - 1);
+    const targetSeconds = Math.max(0, Math.min(safeDuration, ratio * safeDuration));
     onSeek(targetSeconds);
   };
 
   // Playback progress ratio
-  const progressRatio = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
+  const progressRatio = safeDuration > 0 ? Math.min(1, Math.max(0, safeCurrentTime / safeDuration)) : 0;
 
   // ----------------------------------------------------
   // MODE A: Live Voice Recording Mode
@@ -222,49 +259,51 @@ export const VoiceWaveform = ({
             <Text style={styles.playbackTitleText}>{title}</Text>
           </View>
           <Text style={styles.playbackDurationPill}>
-            {audioService.formatDuration(duration || 0)}
+            {audioService.formatDuration(safeDuration)}
           </Text>
         </View>
       )}
 
       {/* Main Waveform & Control Bar */}
       <View style={[styles.playbackMainRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        {/* 1. Play / Pause Action Button */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={
-            isPlaying
-              ? t('orderDetails.pauseVoice')
-              : t('orderDetails.playVoice')
-          }
-          onPress={onTogglePlay}
-          style={({ pressed }) => [
-            styles.playToggleBtn,
-            pressed && styles.btnPressed,
-          ]}
-        >
-          {isPlaying ? (
-            <Pause size={18} color={colors.textInverse} strokeWidth={2.6} />
-          ) : (
-            <Play size={18} color={colors.textInverse} strokeWidth={2.6} />
-          )}
-        </Pressable>
+        {/* 1. Play / Pause Action Button with Subtle Pulse Ring */}
+        <Animated.View style={{ opacity: isPlaying ? pulseAnim.interpolate({ inputRange: [0.45, 1], outputRange: [0.85, 1] }) : 1 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              isPlaying
+                ? t('orderDetails.pauseVoice')
+                : t('orderDetails.playVoice')
+            }
+            onPress={onTogglePlay}
+            style={({ pressed }) => [
+              styles.playToggleBtn,
+              isPlaying && styles.playToggleBtnActive,
+              pressed && styles.btnPressed,
+            ]}
+          >
+            {isPlaying ? (
+              <Pause size={18} color={colors.textInverse} strokeWidth={2.6} />
+            ) : (
+              <Play size={18} color={colors.textInverse} strokeWidth={2.6} />
+            )}
+          </Pressable>
+        </Animated.View>
 
-        {/* 2. Interactive Waveform Bars with Progress Highlighting */}
+        {/* 2. Interactive Waveform Bars with Smooth Live Amplitude & Progress Highlighting */}
         <View style={styles.playbackWaveformColumn}>
           <View style={[styles.waveformBarsRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             {DEFAULT_AMPLITUDES.map((baseAmp, bIdx) => {
-              // Calculate whether this bar falls before or after current playback head
-              const barNormalizedPos = isRTL
-                ? (NUM_BARS - 1 - bIdx) / (NUM_BARS - 1)
-                : bIdx / (NUM_BARS - 1);
+              const barNormalizedPos = bIdx / (NUM_BARS - 1);
               const isFilled = progressRatio >= barNormalizedPos;
               const isPlayHead = isPlaying && Math.abs(progressRatio - barNormalizedPos) < 0.08;
 
-              // Compute bar height with subtle wave modulation when actively playing
-              let calculatedHeight = Math.max(barMinH, Math.min(barMaxH, baseAmp * barMaxH));
+              const dynamicAmp = isPlaying
+                ? (liveLevels[bIdx] ?? baseAmp)
+                : baseAmp;
+              let calculatedHeight = Math.max(barMinH, Math.min(barMaxH, dynamicAmp * barMaxH));
               if (isPlayHead) {
-                calculatedHeight = Math.min(barMaxH, calculatedHeight * 1.25);
+                calculatedHeight = Math.min(barMaxH, calculatedHeight * 1.18);
               }
 
               return (
@@ -296,7 +335,7 @@ export const VoiceWaveform = ({
                 : t('publishRequest.voiceAttached')}
             </Text>
             <Text style={styles.timeNumbersText}>
-              {audioService.formatDuration(currentTime)} / {audioService.formatDuration(duration || 0)}
+              {audioService.formatDuration(safeCurrentTime)} / {audioService.formatDuration(safeDuration)}
             </Text>
           </View>
         </View>
@@ -552,6 +591,11 @@ const createStyles = (colors) => StyleSheet.create({
     shadowOpacity: 0.2,
     shadowRadius: 4,
     elevation: 3,
+  },
+  playToggleBtnActive: {
+    backgroundColor: colors.primaryDark,
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
   },
   playbackWaveformColumn: {
     flex: 1,
