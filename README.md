@@ -50,3 +50,13 @@ All screens, filters, request forms, and custom SVG icons share a single source 
 Custom mode-reactive vector icons for each category live in `src/components/common/ServiceCatalogIcons.js`.
 
 ---
+## Interactive Map, GPS & Reverse Geocoding
+
+The mapping layer (`src/components/common/RealMapView.js` and `src/screens/MapScreen.js`) renders a watermark-free Leaflet map inside a Web iframe / Native WebView bridge synchronized via `postMessage`:
+
+- **Theme-Synced Tiles & Markers**: Switches cleanly between Light and Dark palettes using CSS custom properties without reloading the map viewport.
+- **Real-Time OSRM Routing**: Computes road distance, ETA, and polyline geometry between the responder and the requester location.
+- **Compass Arrow Location Picker**: While creating a request in `CreateRequestModal`, the map automatically tracks live GPS coordinates, keeps the user marker anchored on their real position, rotates a directional navigation arrow toward their GPS position while panning, and snaps smoothly back to their coordinates on tap.
+- **Multi-Provider Reverse Geocoding**: `src/services/geocodingService.js` resolves street-level Arabic/English addresses from the map pointer using a CORS-safe cascade (**Photon OpenStreetMap** -> **ArcGIS World Geocode** -> **BigDataCloud** -> local curated landmarks).
+
+---
