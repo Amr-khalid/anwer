@@ -115,3 +115,18 @@ All UI and architectural changes in this repository strictly adhere to `AGENTS.m
 5. **Mobile Ergonomics**: Minimum `48x48dp` interactive targets, safe-area inset compliance, and complete loading/empty/error states.
 
 ---
+## Tech Stack
+
+### Frontend & Mobile/Web Client
+- **Framework**: React Native `0.86.2`, React `19.2.3`, Expo `~57.0.13`, React Native Web `^0.21.2`
+- **Navigation**: `@react-navigation/native` `^7.0.14`, `@react-navigation/native-stack` `^7.2.0`
+- **UI & Vector Icons**: `lucide-react-native` `^1.16.0`, `react-native-svg` `15.15.4`, `react-native-safe-area-context` `~5.7.0`
+- **Mapping & Location**: `leaflet` `^1.9.4`, `react-native-webview` `13.16.1`, `expo-location` `~18.0.5`
+- **Storage & Speech AI**: `@react-native-async-storage/async-storage` `^3.1.1`, Web Audio API + Web Speech API + `@huggingface/transformers@3.5.1` (`Xenova/whisper-base`)
+
+### Backend & Persistence
+- **Runtime & Web Server**: Node.js (ESM), Express `^4.21.2`, CORS `^2.8.5`
+- **Database & Security**: MongoDB / Mongoose `^9.9.4`, `bcryptjs` `^3.0.3`, `jsonwebtoken` `^9.0.3`
+- **Serverless Hosting**: Vercel (`@vercel/node` via `vercel.json` / `server/vercel.json`)
+
+---
