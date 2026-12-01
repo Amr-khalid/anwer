@@ -104,3 +104,14 @@ Multimedia voice support spans `src/utils/audioPlayer.js`, `src/utils/whisperCli
 - **Spacing & Typography Scales**: Defined centrally in `src/theme/spacing.js` (enforcing `minTouchTarget: 48`) and `src/theme/typography.js`.
 
 ---
+## Engineering Governance Rules
+
+All UI and architectural changes in this repository strictly adhere to `AGENTS.md` and `GEMINI.md`:
+
+1. **Zero Hardcoded UI Strings**: Every label, title, placeholder, alert, and button copy must come from `src/locales/strings.js` via `t(...)`.
+2. **Zero Raw Color Codes in Components**: Raw HEX, RGB, or HSL literals are restricted to `src/theme/colors.js`; UI files consume semantic tokens only.
+3. **Zero Emojis Policy**: No emojis in UI headings, buttons, badges, empty states, or notifications.
+4. **Functional-Only Iconography**: Only clean SVG icons that add direct functional clarity (navigation arrows, search, clear, media controls, catalog icons).
+5. **Mobile Ergonomics**: Minimum `48x48dp` interactive targets, safe-area inset compliance, and complete loading/empty/error states.
+
+---
