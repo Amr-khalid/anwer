@@ -323,3 +323,17 @@ curl -I http://localhost:8081
 ```
 
 ---
+## Verification & Troubleshooting
+
+- **Voice Playback Reports Missing Duration**: `src/utils/audioPlayer.js` automatically decodes `WebM/Opus` buffers via `AudioContext.decodeAudioData` to resolve `Infinity` durations returned by browser `MediaRecorder`.
+- **First-Run Voice Extraction Delay**: Local Whisper AI (`Xenova/whisper-base`) downloads quantized ONNX weights (~73 MB total) once into browser cache on the first transcription and runs offline/near-instantly on subsequent clips.
+- **Reverse Geocoding Rate Limits**: `src/services/geocodingService.js` cascades automatically from Photon OpenStreetMap to ArcGIS World Reverse Geocoding, BigDataCloud, and nearest curated Egyptian landmarks.
+- **Own Requests Hidden on Map/Feed**: This is the default behavior controlled by `PreferencesContext`. Open **Profile -> Appearance & Preferences -> My Published Requests Visibility** to toggle visibility on Map or Requests feeds.
+
+---
+
+## Security & Contributing
+
+- Never commit `.env` files, API secrets, or `node_modules/` directories (both are excluded in `.gitignore`).
+- Every contributor and automated tool working in this codebase must verify compliance with `AGENTS.md` and `GEMINI.md` (zero raw color literals outside `src/theme/colors.js`, zero hardcoded UI text outside `src/locales/strings.js`, and zero emojis).
+- Pull requests should include syntax verification across modified JS/JSX modules and confirm clean Metro Web bundling before merging.
