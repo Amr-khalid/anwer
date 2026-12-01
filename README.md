@@ -5,3 +5,34 @@ Khadamat is a full-stack, bilingual (**Arabic RTL / English LTR**) hyper-local e
 It connects requesters facing urgent roadside, home infrastructure, physical assistance, or critical delivery needs with nearby responders through an interactive OpenStreetMap/Leaflet radar, live OSRM route calculation, competitive bidding, real-time messaging, voice-note recording with AI transcription, and PIN-verified mission execution.
 
 ---
+## Table of Contents
+
+1. [Platform Highlights](#platform-highlights)
+2. [Service Catalog](#service-catalog)
+3. [Interactive Map, GPS & Reverse Geocoding](#interactive-map-gps--reverse-geocoding)
+4. [Voice Notes, Waveform & Whisper AI Transcription](#voice-notes-waveform--whisper-ai-transcription)
+5. [Real-Time Bidding, Acceptance & Security PIN](#real-time-bidding-acceptance--security-pin)
+6. [Messaging, SSE Notifications & Safety Guardrails](#messaging-sse-notifications--safety-guardrails)
+7. [Request Ownership & Visibility Controls](#request-ownership--visibility-controls)
+8. [Localization (AR/EN) & Theme Architecture](#localization-aren--theme-architecture)
+9. [Engineering Governance Rules](#engineering-governance-rules)
+10. [Tech Stack](#tech-stack)
+11. [Repository Structure](#repository-structure)
+12. [Screens & Shared UI Components](#screens--shared-ui-components)
+13. [Local Development Setup](#local-development-setup)
+14. [Environment Variables](#environment-variables)
+15. [REST API Reference](#rest-api-reference)
+16. [Vercel Backend Deployment](#vercel-backend-deployment)
+17. [Verification & Troubleshooting](#verification--troubleshooting)
+18. [Security & Contributing](#security--contributing)
+
+---
+
+## Platform Highlights
+
+- **Bilingual Full-Stack Architecture**: Unified localization dictionary in `src/locales/strings.js` supporting instant Arabic (`RTL`) and English (`LTR`) switching.
+- **Zero-Key Interactive Mapping**: Powered by OpenStreetMap / Humanitarian tiles, Leaflet, and Project OSRM routing inside `RealMapView`.
+- **On-Device & Cloud AI Voice Transcription**: Records WebM/Opus voice notes, visualizes live frequency bars in `VoiceWaveform`, and extracts speech directly using in-browser Whisper AI (`Xenova/whisper-base`) or optional server-side Groq/OpenAI/Gemini keys.
+- **Resilient Backend with Mock Fallback**: Express + Mongoose API seamlessly degrades to an in-memory mock store (`server/lib/mockStore.js`) if MongoDB is temporarily unreachable during local testing.
+
+---
