@@ -265,3 +265,26 @@ Base URL in local development: `http://localhost:5000/api`
 - `POST /api/requests` — Publish a new service/emergency request with coordinates, media, voice note & PIN
 - `PATCH /api/requests/:id` — Update request status, live executor route telemetry, or extracted `voiceTranscription`
 - `POST /api/requests/:id/rate` — Submit post-completion rating, review text, and optional tip
+
+### Offers (`/api/offers`)
+- `GET /api/offers` — Fetch offers by `requestId`, batched `requestIds`, `executorId`, or `executorPhone`
+- `POST /api/offers` — Submit a helper offer (includes server-side JWT + ID/phone validation blocking self-bids)
+- `PATCH /api/offers/:id/accept` — Accept a helper bid, assign the mission, compute server OSRM route, and broadcast SSE updates
+- `PATCH /api/offers/:id/reject` — Reject an offer
+- `DELETE /api/offers/:id` — Withdraw/delete an offer
+
+### Messaging (`/api/messages`)
+- `GET /api/messages/unread-count` — Get unread message badge count
+- `GET /api/messages/conversations` — List grouped active/archived conversations
+- `PATCH /api/messages/conversations/archive` — Archive or unarchive a conversation thread
+- `POST /api/messages/conversations/delete` — Soft-delete a specific conversation for the current user
+- `POST /api/messages/conversations/delete-all` — Clear all conversations for the current user
+- `GET /api/messages` — Retrieve messages for a request or conversation thread
+- `POST /api/messages` — Send a chat message and emit real-time SSE notification
+- `PATCH /api/messages/read` — Mark thread messages as read
+
+### Notifications & Real-Time Stream (`/api/notifications`)
+- `GET /api/notifications/stream` — Server-Sent Events (SSE) live stream
+- `GET /api/notifications` — Fetch user notification history
+- `PATCH /api/notifications/read-all` — Mark all notifications read
+- `PATCH /api/notifications/:id/read` — Mark a single notification read
