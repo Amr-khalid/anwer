@@ -184,3 +184,47 @@ All UI and architectural changes in this repository strictly adhere to `AGENTS.m
 - `CompletionModal.js`, `DigitalInvoiceModal.js`, `RatingModal.js`, `AdminApprovalModal.js`, `NavigationMenuModal.js`
 
 ---
+## Local Development Setup
+
+### Prerequisites
+- **Node.js** `>= 20` (tested on Node `v24.11.0`) and **npm**
+- **MongoDB Atlas** URI (optional — the backend automatically falls back to `server/lib/mockStore.js` if `MONGODB_URI` is omitted or unreachable)
+
+### 1. Install Dependencies
+
+```bash
+# Install frontend (Expo / React Native Web) dependencies
+npm install
+
+# Install backend (Express / Mongoose) dependencies
+cd server
+npm install
+cd ..
+```
+
+### 2. Configure Environment
+
+```bash
+cp server/.env.example server/.env
+```
+
+Edit `server/.env` with your database URI and JWT secret.
+
+### 3. Run Backend & Frontend Concurrently
+
+```bash
+# Terminal 1: Start Express API server (default http://localhost:5000)
+cd server
+npm start
+
+# Terminal 2: Start Expo Web dev server (default http://localhost:8081)
+npx expo start --web --port 8081
+```
+
+Additional Expo targets defined in `package.json`:
+- `npm run start` — Expo interactive bundler
+- `npm run android` — Launch Android build
+- `npm run ios` — Launch iOS simulator
+- `npm run web` — Launch Web app
+
+---
