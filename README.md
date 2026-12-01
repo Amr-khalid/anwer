@@ -81,3 +81,10 @@ Multimedia voice support spans `src/utils/audioPlayer.js`, `src/utils/whisperCli
 4. **Completion, Invoice & Rating**: Missions conclude via `CompletionModal`, `DigitalInvoiceModal`, and `RatingModal`, updating responder completed-task metrics and ratings.
 
 ---
+## Messaging, SSE Notifications & Safety Guardrails
+
+- **Real-Time Event Stream**: `GET /api/notifications/stream` delivers Server-Sent Events (SSE) for new requests, incoming bids, accepted offers, live chat messages, and status updates consumed by `LiveToastBanner`.
+- **In-App Conversations**: `MessagesScreen` and `ActiveOrderScreen` support order-scoped and peer-scoped threads with read receipts, soft archiving (`PATCH /api/messages/conversations/archive`), and conversation deletion.
+- **Off-Platform Safety Shield & On-Device Assistant**: Chat workflows and `src/ai/localAssistantBrain.js` detect off-platform contact evasion and assist with structured request drafting and smart category matching locally on-device.
+
+---
