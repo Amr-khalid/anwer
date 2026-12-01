@@ -73,3 +73,11 @@ Multimedia voice support spans `src/utils/audioPlayer.js`, `src/utils/whisperCli
   3. Client-side **Whisper AI (`Xenova/whisper-base` quantized ONNX)** running inside an isolated browser Web Worker (`src/utils/whisperClient.js`) on 16kHz mono PCM decoded via Web Audio API, requiring zero external API keys.
 
 ---
+## Real-Time Bidding, Acceptance & Security PIN
+
+1. **Publish Request (`CreateRequestModal`)**: Three-step workflow covering category/sub-service, title, description/voice note, compressed photo uploads, interactive GPS map pin, budget range, and contact phone.
+2. **Browse & Bid (`MapScreen`, `HomeScreen`, `RadarOffersScreen`)**: Nearby helpers inspect attached media, distance, and budget, then submit competitive offers (`MakeOfferModal`) with quoted price and ETA.
+3. **Accept & Dispatch (`OrderHistoryScreen` & `ActiveOrderScreen`)**: Requesters review bids and accept an offer (`PATCH /api/offers/:id/accept`), generating/displaying a 4-digit **arrival security PIN** to verify identity upon arrival.
+4. **Completion, Invoice & Rating**: Missions conclude via `CompletionModal`, `DigitalInvoiceModal`, and `RatingModal`, updating responder completed-task metrics and ratings.
+
+---
