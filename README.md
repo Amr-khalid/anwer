@@ -228,3 +228,19 @@ Additional Expo targets defined in `package.json`:
 - `npm run web` — Launch Web app
 
 ---
+## Environment Variables
+
+Reference template in `server/.env.example`:
+
+| Variable | Required | Default / Example | Description |
+| :--- | :--- | :--- | :--- |
+| `PORT` | No | `5000` | HTTP port bound by Express when running `server/server.js` directly |
+| `MONGODB_URI` | Recommended | `mongodb+srv://...` | MongoDB Atlas connection string (auto-falls back to in-memory `mockStore` on failure) |
+| `JWT_SECRET` | Recommended | Dev fallback string | Secret used to sign and verify `Bearer` JWT authentication tokens |
+| `GROQ_API_KEY` | Optional | — | Enables fast cloud `whisper-large-v3-turbo` STT on `POST /api/requests/transcribe` |
+| `OPENAI_API_KEY` | Optional | — | Enables OpenAI `whisper-1` STT fallback on `POST /api/requests/transcribe` |
+| `GEMINI_API_KEY` | Optional | — | Enables Gemini `gemini-2.5-flash` audio transcription fallback |
+
+> Note: When none of `GROQ_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is set, `POST /api/requests/transcribe` responds cleanly with `{ "success": false, "configured": false }` and the web client transparently runs local in-browser **Whisper AI** (`Xenova/whisper-base`).
+
+---
