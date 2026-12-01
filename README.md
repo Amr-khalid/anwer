@@ -36,3 +36,17 @@ It connects requesters facing urgent roadside, home infrastructure, physical ass
 - **Resilient Backend with Mock Fallback**: Express + Mongoose API seamlessly degrades to an in-memory mock store (`server/lib/mockStore.js`) if MongoDB is temporarily unreachable during local testing.
 
 ---
+## Service Catalog
+
+All screens, filters, request forms, and custom SVG icons share a single source of truth in `src/constants/serviceCatalog.js`:
+
+| Main Category ID | Backend Mapping | Included Sub-Services |
+| :--- | :--- | :--- |
+| `roadside_emergencies` | `car_repair` | `battery_jump_start`, `emergency_tire_swap`, `emergency_fuel_run`, `vehicle_extraction`, `mobile_road_mechanic`, `flatbed_towing` |
+| `home_disaster_control` | `maintenance` | `pipe_burst_leak_stop`, `panel_short_circuit`, `lpg_gas_cylinder_swap` |
+| `physical_assistance` | `moving` | `stair_mobility_assist`, `heavy_freight_hauling`, `one_hour_muscle_helper` |
+| `critical_logistics` | `delivery` | `midnight_pharmacy_run`, `urgent_key_doc_dispatch` |
+
+Custom mode-reactive vector icons for each category live in `src/components/common/ServiceCatalogIcons.js`.
+
+---
