@@ -130,3 +130,37 @@ All UI and architectural changes in this repository strictly adhere to `AGENTS.m
 - **Serverless Hosting**: Vercel (`@vercel/node` via `vercel.json` / `server/vercel.json`)
 
 ---
+## Repository Structure
+
+```text
+.
+├── App.js                          # Root app shell wrapping ErrorBoundary, Theme, i18n, Preferences, Auth & Navigation
+├── package.json                    # Expo React Native client dependencies and start scripts
+├── vercel.json                     # Root Vercel backend-only routing config targeting server/server.js
+├── AGENTS.md / GEMINI.md           # Workspace architectural, localization, color-token & UI governance rules
+├── assets/                         # Static app icons and splash assets
+├── server/                         # Node.js / Express backend & MongoDB Atlas models
+│   ├── api/index.js                # Standalone Vercel serverless entry exporting Express app
+│   ├── lib/
+│   │   ├── db.js                   # Cached MongoDB connection helper
+│   │   ├── geo.js                  # Haversine & geospatial utilities
+│   │   └── mockStore.js            # Automatic in-memory fallback store when MongoDB is unavailable
+│   ├── models/                     # Mongoose schemas (User, Request, Offer, Message, Notification, VolunteerCenter)
+│   ├── routes/                     # Modular Express routers (auth, requests, offers, messages, executors, volunteers, notifications)
+│   ├── server.js                   # Express app setup, CORS, 10MB JSON limits, static Leaflet mirror & port listener
+│   ├── vercel.json                 # Standalone Vercel rewrite config for deploying server/ directly
+│   └── .env.example                # Reference backend environment template
+└── src/
+    ├── ai/localAssistantBrain.js   # On-device heuristic analyzer for smart request auto-fill & tips
+    ├── components/common/          # Reusable UI components, modals, icons, RealMapView & VoiceWaveform
+    ├── constants/serviceCatalog.js # Canonical 4 service categories and sub-services catalog
+    ├── context/                    # AuthContext, LocalizationContext, PreferencesContext & ThemeContext
+    ├── locales/strings.js          # Single-source Arabic (RTL) & English (LTR) string dictionary
+    ├── navigation/AppNavigator.js  # Stack navigator & web URL/sessionStorage route restoration
+    ├── screens/                    # Application screens (Home, Map, Requests, ActiveOrder, History, Messages, Profile, Volunteers)
+    ├── services/                   # API client and domain service wrappers (api, auth, request, offer, message, geocoding, etc.)
+    ├── theme/                      # Centralized colors, spacing, typography & theme helpers
+    └── utils/                      # audioPlayer, whisperClient, mediaUtils & requestOwnership
+```
+
+---
