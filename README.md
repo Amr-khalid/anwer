@@ -288,3 +288,12 @@ Base URL in local development: `http://localhost:5000/api`
 - `GET /api/notifications` — Fetch user notification history
 - `PATCH /api/notifications/read-all` — Mark all notifications read
 - `PATCH /api/notifications/:id/read` — Mark a single notification read
+
+### Executors, Volunteer Centers & Voice STT
+- `GET /api/executors` — List active field responders with coordinates, skills, and ratings
+- `POST /api/executors/location` — Push live responder GPS telemetry updates
+- `GET /api/volunteer-centers` — Fetch community & charity relief centers
+- `POST /api/volunteer-centers/:id/register` — Register as a volunteer for a center
+- `POST /api/requests/transcribe` — Optional server-side audio transcription endpoint accepting base64 `audioUri` and `locale`
+
+---
