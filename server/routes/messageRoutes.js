@@ -269,9 +269,17 @@ router.get('/conversations', async (req, res) => {
           peerSpecialty;
       }
 
-      // Normalize key so messages on same request with same counterpart stay grouped cleanly
-      const normalizedPeer = peerId && peerId !== 'global' ? peerId : (peerName || 'default');
-      const convKey = `${reqId}::${normalizedPeer}`;
+      // Group cleanly by canonical peer identity so the same person never duplicates across requests
+      const normPhone = String(peerPhone || '').replace(/\D/g, '').slice(-10);
+      const isRealPeerId = Boolean(peerId && !['exec-assigned', 'user-client', 'global', 'default'].includes(peerId));
+      const isRealPeerName = Boolean(peerName && !GENERIC_PEER_NAMES.has(peerName));
+      const convKey = isRealPeerId
+        ? `peer:${peerId}`
+        : normPhone.length >= 8
+        ? `phone:${normPhone}`
+        : isRealPeerName
+        ? `name:${peerName.toLowerCase()}`
+        : `${reqId}::${peerId || 'default'}`;
 
       const existing = convMap.get(convKey);
       const isUnreadIncoming =
@@ -284,6 +292,7 @@ router.get('/conversations', async (req, res) => {
         convMap.set(convKey, {
           conversationId: convKey,
           requestId: reqId,
+          requestIds: [reqId],
           requestTitle: reqDoc?.title || msg.requestTitle || '',
           requestStatus: reqDoc?.status || 'open',
           category: reqDoc?.category || '',
@@ -307,6 +316,9 @@ router.get('/conversations', async (req, res) => {
         });
       } else {
         existing.messagesCount += 1;
+        if (!existing.requestIds.includes(reqId)) {
+          existing.requestIds.push(reqId);
+        }
         if (isUnreadIncoming) existing.unreadCount += 1;
         if (existing._hasGenericName && peerName && !GENERIC_PEER_NAMES.has(peerName)) {
           existing.peerName = peerName;
@@ -533,8 +545,9 @@ function generateHelperReply(userText) {
 
 // GET /api/messages
 router.get('/', async (req, res) => {
-  const { requestId, since, userId } = req.query;
+  const { requestId, requestIds, peerId, since, userId } = req.query;
   const uid = userId ? String(userId).trim() : '';
+  const peer = peerId ? String(peerId).trim() : '';
   const actorKey = getActorKey(uid);
 
   try {
@@ -542,12 +555,36 @@ router.get('/', async (req, res) => {
     const query = {
       deletedBy: { $nin: [actorKey, 'all'] },
     };
-    if (requestId) query.requestId = String(requestId);
+    const idList = requestIds
+      ? String(requestIds)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    if (requestId) idList.push(String(requestId).trim());
+    const uniqueReqIds = Array.from(new Set(idList));
+
+    const isRealPeer = Boolean(peer && !['exec-assigned', 'user-client', 'global', 'default'].includes(peer));
+    if (uid && isRealPeer) {
+      const orClauses = [
+        { senderId: uid, recipientId: peer },
+        { senderId: peer, recipientId: uid },
+      ];
+      if (uniqueReqIds.length > 0) {
+        orClauses.push({ requestId: { $in: uniqueReqIds } });
+      }
+      query.$or = orClauses;
+    } else if (uniqueReqIds.length > 1) {
+      query.requestId = { $in: uniqueReqIds };
+    } else if (uniqueReqIds.length === 1) {
+      query.requestId = uniqueReqIds[0];
+    }
+
     if (since) {
       query.createdAt = { $gt: new Date(since) };
     }
 
-    let messages = await MessageModel.find(query).sort({ createdAt: 1 }).limit(100).lean();
+    let messages = await MessageModel.find(query).sort({ createdAt: 1 }).limit(200).lean();
 
     let linkedReq = null;
     if (requestId && isValidObjectId(String(requestId))) {
@@ -699,8 +736,8 @@ router.post('/', async (req, res) => {
       });
     }
 
-    // Emit instant global/recipient notification for every direct chat message
-    await createNotificationSafe({
+    // Emit instant notification asynchronously so POST /api/messages responds immediately
+    createNotificationSafe({
       recipientId:
         recipientId &&
         String(recipientId) !== 'exec-assigned' &&
