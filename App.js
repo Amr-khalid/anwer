@@ -6,7 +6,12 @@ import React, { useMemo } from 'react';
 import { Platform } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  createNavigationContainerRef,
+  DefaultTheme,
+  DarkTheme,
+} from '@react-navigation/native';
 import { LocalizationProvider } from './src/context/LocalizationContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import { PreferencesProvider } from './src/context/PreferencesContext';
@@ -22,10 +27,13 @@ const navigationRef = createNavigationContainerRef();
 function NavigationWithDynamicTheme() {
   const { colors, isDark, themeMode } = useTheme();
 
-  const navTheme = useMemo(
-    () => ({
+  const navTheme = useMemo(() => {
+    const baseTheme = isDark ? DarkTheme : DefaultTheme;
+    return {
+      ...baseTheme,
       dark: isDark,
       colors: {
+        ...baseTheme.colors,
         primary: colors.primary,
         background: colors.background,
         card: colors.surface,
@@ -33,9 +41,8 @@ function NavigationWithDynamicTheme() {
         border: colors.border,
         notification: colors.status.emergency,
       },
-    }),
-    [colors, isDark]
-  );
+    };
+  }, [colors, isDark]);
 
   const linking = useMemo(
     () => ({
@@ -91,7 +98,7 @@ function NavigationWithDynamicTheme() {
       <NavigationContainer
         ref={navigationRef}
         theme={navTheme}
-        linking={linking}
+        linking={Platform.OS === 'web' ? linking : undefined}
         onStateChange={handleStateChange}
       >
         <AppNavigator initialRoute={initialRoute} />
