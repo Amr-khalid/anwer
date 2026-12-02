@@ -302,6 +302,7 @@ export function buildColors(palette = LIGHT_THEME_VARS, isDark = false) {
 
     // Borders
     border: v.border,
+    borderSubtle: v.cardBorderSubtle || v.border,
     borderFocus: v.borderFocus || p,
     borderStrong: v.borderStrong,
 
@@ -311,6 +312,8 @@ export function buildColors(palette = LIGHT_THEME_VARS, isDark = false) {
       emergencyDark: v.emergencyDark,
       emergencyBg: v.emergencyBg,
       emergencyBorder: v.emergencyBorder,
+      error: v.emergency,
+      errorDark: v.emergencyDark,
 
       warning: v.warning,
       warningDark: v.warningDark,
@@ -318,6 +321,7 @@ export function buildColors(palette = LIGHT_THEME_VARS, isDark = false) {
       warningBorder: v.warningBorder,
 
       success: v.success,
+      successDark: v.successDark || v.success,
       successBg: v.successBg,
       successBorder: v.successBorder,
 
