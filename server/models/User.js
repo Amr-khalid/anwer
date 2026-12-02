@@ -94,26 +94,37 @@ const UserSchema = new mongoose.Schema(
     rating: {
       average: {
         type: Number,
-        default: 4.8,
+        default: 0,
         min: 0,
         max: 5,
       },
       count: {
         type: Number,
-        default: 12,
+        default: 0,
       },
     },
+    reviews: [
+      {
+        requestId: { type: String, default: '' },
+        requestTitle: { type: String, default: '' },
+        reviewerId: { type: String, default: '' },
+        reviewerName: { type: String, default: '' },
+        rating: { type: Number, min: 1, max: 5, required: true },
+        comment: { type: String, default: '' },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     skills: {
       type: [String],
-      default: ['صيانة', 'مساعدة نقل', 'مشاوير'],
+      default: [],
     },
     bio: {
       type: String,
-      default: 'مستعد للمساعدة في محيط منطقتي بدقة وسرعة.',
+      default: '',
     },
     completedTasksCount: {
       type: Number,
-      default: 8,
+      default: 0,
     },
     isProviderMode: {
       type: Boolean,

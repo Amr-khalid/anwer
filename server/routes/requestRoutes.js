@@ -495,8 +495,9 @@ router.patch('/:id', async (req, res) => {
 router.post('/:id/rate', async (req, res) => {
   try {
     const { id } = req.params;
-    const { rating, review = '', tip = 0 } = req.body;
+    const { rating, review = '', comment = '', tip = 0, reviewerId = '', reviewerName = '' } = req.body;
     const numericRating = Math.max(1, Math.min(5, Number(rating) || 5));
+    const cleanReview = String(review || comment || '').trim();
 
     try {
       await connectDB();
@@ -505,13 +506,13 @@ router.post('/:id/rate', async (req, res) => {
         {
           $set: {
             rating: numericRating,
-            review,
+            review: cleanReview,
             tip: Number(tip) || 0,
             isRated: true,
             ratedAt: new Date(),
             executorRating: {
               score: numericRating,
-              comment: review,
+              comment: cleanReview,
               createdAt: new Date(),
             },
           },
@@ -519,32 +520,134 @@ router.post('/:id/rate', async (req, res) => {
         { returnDocument: 'after' }
       );
 
-      // If request has assigned executor, update executor rating
-      if (request && request.assignedExecutor) {
-        const UserModel = (await import('../models/User.js')).default;
-        const executor = await UserModel.findById(request.assignedExecutor);
-        if (executor) {
-          const curCount = executor.rating?.count || 1;
-          const curAvg = executor.rating?.average || 5.0;
-          const newAvg = Number(((curAvg * curCount + numericRating) / (curCount + 1)).toFixed(1));
-          executor.rating = {
-            average: newAvg,
-            count: curCount + 1,
-          };
-          await executor.save();
-        }
-      }
+      let updatedRatingSummary = null;
+      let updatedReviewsList = null;
 
       if (request) {
+        const UserModel = (await import('../models/User.js')).default;
+        const OfferModel = (await import('../models/Offer.js')).default;
+
+        let execId = request.assignedExecutor ? String(request.assignedExecutor) : (request.assignedExecutorId ? String(request.assignedExecutorId) : '');
+        let execPhone = request.assignedExecutorPhone ? String(request.assignedExecutorPhone).trim() : '';
+
+        if (!execId && !execPhone && request.acceptedOffer) {
+          const acceptedOff = await OfferModel.findById(request.acceptedOffer).catch(() => null);
+          if (acceptedOff) {
+            execId = acceptedOff.executor ? String(acceptedOff.executor) : (acceptedOff.executorId ? String(acceptedOff.executorId) : '');
+            execPhone = acceptedOff.executorPhone ? String(acceptedOff.executorPhone).trim() : '';
+          }
+        }
+
+        let executor = null;
+        if (execId && /^[0-9a-fA-F]{24}$/.test(execId)) {
+          executor = await UserModel.findById(execId);
+        }
+        if (!executor && execPhone) {
+          executor = await UserModel.findOne({ phone: execPhone });
+        }
+
+        const reviewEntry = {
+          requestId: String(request._id),
+          requestTitle: String(request.title || '').trim(),
+          reviewerId: String(reviewerId || request.requesterId || request.requester || ''),
+          reviewerName: String(reviewerName || request.requesterName || '').trim(),
+          rating: numericRating,
+          comment: cleanReview,
+          createdAt: new Date(),
+        };
+
+        if (executor) {
+          const reviewsMap = new Map();
+          if (Array.isArray(executor.reviews)) {
+            executor.reviews.forEach((rv) => {
+              const key = rv.requestId ? String(rv.requestId) : String(rv._id || `${rv.rating}-${rv.createdAt}`);
+              reviewsMap.set(key, {
+                requestId: rv.requestId || '',
+                requestTitle: rv.requestTitle || '',
+                reviewerId: rv.reviewerId || '',
+                reviewerName: rv.reviewerName || '',
+                rating: Number(rv.rating) || 5,
+                comment: rv.comment || '',
+                createdAt: rv.createdAt || new Date(),
+              });
+            });
+          }
+
+          const execOrConditions = [
+            { assignedExecutor: executor._id },
+            { assignedExecutorId: String(executor._id) },
+          ];
+          if (executor.phone) execOrConditions.push({ assignedExecutorPhone: executor.phone });
+          const ratedDocs = await RequestModel.find({
+            $or: execOrConditions,
+            isRated: true,
+            rating: { $gte: 1 },
+          }).select('title rating review ratedAt createdAt requester requesterId requesterName executorRating');
+
+          ratedDocs.forEach((doc) => {
+            const docKey = String(doc._id);
+            const existing = reviewsMap.get(docKey);
+            reviewsMap.set(docKey, {
+              requestId: docKey,
+              requestTitle: doc.title || existing?.requestTitle || '',
+              reviewerId: String(doc.requesterId || doc.requester || existing?.reviewerId || ''),
+              reviewerName: doc.requesterName || existing?.reviewerName || '',
+              rating: Number(doc.rating || doc.executorRating?.score || 5),
+              comment: String(doc.review || doc.executorRating?.comment || existing?.comment || '').trim(),
+              createdAt: doc.ratedAt || doc.executorRating?.createdAt || doc.createdAt || existing?.createdAt || new Date(),
+            });
+          });
+
+          reviewsMap.set(String(request._id), reviewEntry);
+
+          const mergedReviews = Array.from(reviewsMap.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          const count = mergedReviews.length;
+          const totalScore = mergedReviews.reduce((acc, item) => acc + (Number(item.rating) || 0), 0);
+          const newAvg = count > 0 ? Number((totalScore / count).toFixed(1)) : 0;
+
+          executor.rating = { average: newAvg, count };
+          executor.reviews = mergedReviews;
+          await executor.save();
+
+          updatedRatingSummary = executor.rating;
+          updatedReviewsList = mergedReviews;
+        }
+
+        if (global._munafizeen_craftsmen && Array.isArray(global._munafizeen_craftsmen)) {
+          const idxMem = global._munafizeen_craftsmen.findIndex(
+            (c) => (execId && String(c._id) === execId) || (execPhone && c.phone === execPhone)
+          );
+          if (idxMem !== -1) {
+            const mem = global._munafizeen_craftsmen[idxMem];
+            const prevReviews = Array.isArray(mem.reviews) ? [...mem.reviews] : [];
+            const rIdx = prevReviews.findIndex((rv) => String(rv.requestId) === String(request._id));
+            if (rIdx !== -1) prevReviews[rIdx] = reviewEntry;
+            else prevReviews.unshift(reviewEntry);
+            const memCount = prevReviews.length;
+            const memSum = prevReviews.reduce((s, r) => s + (Number(r.rating) || 0), 0);
+            mem.reviews = prevReviews;
+            mem.rating = updatedRatingSummary || {
+              average: memCount > 0 ? Number((memSum / memCount).toFixed(1)) : 0,
+              count: memCount,
+            };
+          }
+        }
+
         broadcastRealtimeEvent(
           {
             type: 'REQUEST_RATED',
             data: {
               kind: 'REQUEST_RATED',
               requestId: String(request._id),
+              executorId: execId || (executor?._id ? String(executor._id) : ''),
+              executorPhone: execPhone || executor?.phone || '',
               rating: numericRating,
-              review,
+              review: cleanReview,
               tip: Number(tip) || 0,
+              average: updatedRatingSummary?.average ?? numericRating,
+              count: updatedRatingSummary?.count ?? 1,
             },
           },
           {
@@ -553,28 +656,30 @@ router.post('/:id/rate', async (req, res) => {
               request.requesterId,
               request.assignedExecutor,
               request.assignedExecutorId,
+              executor?._id,
             ],
-            phones: [request.requesterPhone, request.assignedExecutorPhone],
+            phones: [request.requesterPhone, request.assignedExecutorPhone, executor?.phone],
           }
         );
 
-        if (request.assignedExecutor || request.assignedExecutorId || request.assignedExecutorPhone) {
+        if (request.assignedExecutor || request.assignedExecutorId || request.assignedExecutorPhone || executor) {
           createNotificationSafe({
-            recipientId: String(request.assignedExecutorId || request.assignedExecutorPhone || 'global'),
-            recipient: request.assignedExecutor,
+            recipientId: String(executor?._id || request.assignedExecutorId || request.assignedExecutorPhone || 'global'),
+            recipient: executor?._id || request.assignedExecutor,
             type: 'REQUEST_RATED',
             title: `تقييم جديد: ${numericRating} / 5`,
-            message: review
-              ? `قيّمك العميل على طلب «${request.title}»: ${review}`
+            message: cleanReview
+              ? `قيّمك العميل على طلب «${request.title}»: ${cleanReview}`
               : `حصلت على تقييم ${numericRating} نجوم على طلب «${request.title}».`,
             relatedRequest: request._id,
             relatedRequestId: String(request._id),
             data: {
               kind: 'REQUEST_RATED',
               requestId: String(request._id),
-              executorId: String(request.assignedExecutorId || ''),
-              executorPhone: String(request.assignedExecutorPhone || ''),
+              executorId: String(executor?._id || request.assignedExecutorId || ''),
+              executorPhone: String(executor?.phone || request.assignedExecutorPhone || ''),
               rating: numericRating,
+              review: cleanReview,
             },
           }).catch(() => {});
         }
@@ -583,12 +688,14 @@ router.post('/:id/rate', async (req, res) => {
       return res.json({
         success: true,
         data: request,
+        ratedUserRating: updatedRatingSummary,
+        ratedUserReviews: updatedReviewsList,
         message: 'تم تسجيل التقييم والمراجعة بنجاح',
       });
     } catch (dbErr) {
       return res.json({
         success: true,
-        data: { _id: id, rating: numericRating, review, isRated: true },
+        data: { _id: id, rating: numericRating, review: cleanReview, isRated: true },
         message: 'تم حفظ التقييم بنجاح',
       });
     }
