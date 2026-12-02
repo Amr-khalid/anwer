@@ -265,23 +265,36 @@ export const MapScreen = ({ route, navigation }) => {
     setIsDrawerExpanded(true);
   }, [drawerHeightAnim]);
 
-  // Real Continuous Live GPS Location Tracking (watchPosition)
+  // Real Continuous Live GPS Location Tracking (High-Accuracy Native + Web Geolocation)
+  const hasAutoCenteredGpsRef = useRef(false);
   useEffect(() => {
     let isMounted = true;
     let webWatchId = null;
     let nativeWatchSub = null;
 
-    const applyCoordsIfMoved = (lat, lng) => {
-      if (!isMounted || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const applyCoordsIfMoved = (lat, lng, allowInitialFly = false) => {
+      if (!isMounted || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        return;
+      }
       setUserLocation((prev) => {
         if (
-          Math.abs(prev[0] - lat) < 0.00015 &&
-          Math.abs(prev[1] - lng) < 0.00015
+          Math.abs(prev[0] - lat) < 0.00005 &&
+          Math.abs(prev[1] - lng) < 0.00005
         ) {
           return prev;
         }
         return [lat, lng];
       });
+      if (
+        allowInitialFly &&
+        !hasAutoCenteredGpsRef.current &&
+        !route?.params?.targetLocation &&
+        !route?.params?.selectedRequestId &&
+        !route?.params?.selectedProviderId
+      ) {
+        hasAutoCenteredGpsRef.current = true;
+        setFlyToLocation({ lat, lng, zoom: 15, _ts: Date.now() });
+      }
     };
 
     async function detectLiveLocation() {
@@ -293,14 +306,14 @@ export const MapScreen = ({ route, navigation }) => {
         ) {
           navigator.geolocation.getCurrentPosition(
             (pos) => {
-              if (pos?.coords) applyCoordsIfMoved(pos.coords.latitude, pos.coords.longitude);
+              if (pos?.coords) applyCoordsIfMoved(pos.coords.latitude, pos.coords.longitude, true);
             },
             () => {},
-            { enableHighAccuracy: true, timeout: 5000 }
+            { enableHighAccuracy: true, timeout: 6000 }
           );
           webWatchId = navigator.geolocation.watchPosition(
             (pos) => {
-              if (pos?.coords) applyCoordsIfMoved(pos.coords.latitude, pos.coords.longitude);
+              if (pos?.coords) applyCoordsIfMoved(pos.coords.latitude, pos.coords.longitude, false);
             },
             () => {},
             { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
@@ -310,12 +323,45 @@ export const MapScreen = ({ route, navigation }) => {
             const Location = require('expo-location');
             const { status } = await Location.requestForegroundPermissionsAsync();
             if (status === 'granted') {
-              const current = await Location.getCurrentPositionAsync({});
-              if (current?.coords) applyCoordsIfMoved(current.coords.latitude, current.coords.longitude);
+              try {
+                const lastKnown = await Location.getLastKnownPositionAsync({ maxAge: 180000 });
+                if (lastKnown?.coords) {
+                  applyCoordsIfMoved(lastKnown.coords.latitude, lastKnown.coords.longitude, true);
+                }
+              } catch (_) {}
+
+              try {
+                const current = await Promise.race([
+                  Location.getCurrentPositionAsync({
+                    accuracy: Location.Accuracy.High,
+                    mayShowUserSettingsDialog: true,
+                  }),
+                  new Promise((_, reject) => setTimeout(() => reject(new Error('gps_timeout')), 7000)),
+                ]);
+                if (current?.coords) {
+                  applyCoordsIfMoved(current.coords.latitude, current.coords.longitude, true);
+                }
+              } catch (_) {
+                try {
+                  const fallbackCur = await Location.getCurrentPositionAsync({
+                    accuracy: Location.Accuracy.Balanced,
+                  });
+                  if (fallbackCur?.coords) {
+                    applyCoordsIfMoved(fallbackCur.coords.latitude, fallbackCur.coords.longitude, true);
+                  }
+                } catch (_) {}
+              }
+
               nativeWatchSub = await Location.watchPositionAsync(
-                { accuracy: Location.Accuracy.Balanced, distanceInterval: 20 },
+                {
+                  accuracy: Location.Accuracy.High,
+                  timeInterval: 4000,
+                  distanceInterval: 8,
+                },
                 (pos) => {
-                  if (pos?.coords) applyCoordsIfMoved(pos.coords.latitude, pos.coords.longitude);
+                  if (pos?.coords) {
+                    applyCoordsIfMoved(pos.coords.latitude, pos.coords.longitude, false);
+                  }
                 }
               );
             }
@@ -357,7 +403,9 @@ export const MapScreen = ({ route, navigation }) => {
               requesterPhone: curPhone || undefined,
             })
           : Promise.resolve([]),
-        offerService.getMyOffers(curUid || 'exec-1', curPhone),
+        curUid || curPhone
+          ? offerService.getMyOffers(curUid, curPhone)
+          : Promise.resolve([]),
       ]);
 
       // 1. Process Online Providers
@@ -378,23 +426,17 @@ export const MapScreen = ({ route, navigation }) => {
               lng = rawLng;
             }
           }
-          if (!lat || !lng) {
-            lat = userLocation[0] + Math.sin((idx + 1) * 1.5) * 0.007;
-            lng = userLocation[1] + Math.cos((idx + 1) * 1.5) * 0.008;
-          }
 
           return {
             id: String(ex._id || ex.id || idx + 1),
             name: ex.name || 'مساعد معتمد',
             category: (Array.isArray(ex.skills) && ex.skills[0]) || 'صيانة وطوارئ',
-            experience: `${ex.completedTasksCount || 12} مهمة منفذة`,
-            location: ex.location?.addressName || 'كفر الشيخ',
-            rating: String(ex.rating?.average || '5.0'),
-            reviews: String(ex.rating?.count || 28),
-            price: '120 - 250',
-            avatar:
-              ex.avatar ||
-              'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&auto=format&fit=crop&q=80',
+            experience: ex.completedTasksCount ? `${ex.completedTasksCount} مهمة منفذة` : '',
+            location: ex.location?.addressName || '',
+            rating: ex.rating?.average ? String(ex.rating.average) : '',
+            reviews: String(ex.rating?.count || 0),
+            price: '',
+            avatar: ex.avatar || '',
             lat,
             lng,
           };
@@ -489,15 +531,13 @@ export const MapScreen = ({ route, navigation }) => {
               lng = rawLng;
             }
           }
-          if (!lat && req.lat && !isNaN(req.lat)) lat = req.lat;
-          if (!lng && req.lng && !isNaN(req.lng)) lng = req.lng;
+          if (!lat && req.lat && !isNaN(req.lat)) lat = Number(req.lat);
+          if (!lng && req.lng && !isNaN(req.lng)) lng = Number(req.lng);
 
-          if (!lat || !lng) {
-            lat = userLocation[0] + Math.sin((idx + 1) * 2.1) * 0.008;
-            lng = userLocation[1] + Math.cos((idx + 1) * 2.1) * 0.009;
-          }
-
-          const dist = getDistanceFromLatLonInKm(userLocation[0], userLocation[1], lat, lng) || '1.2';
+          const dist =
+            Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+              ? getDistanceFromLatLonInKm(userLocation[0], userLocation[1], Number(lat), Number(lng)) || ''
+              : '';
 
           const photosList = Array.isArray(req.photos) && req.photos.length > 0
             ? req.photos
@@ -586,18 +626,18 @@ export const MapScreen = ({ route, navigation }) => {
             assignedExecutorAvatar:
               req.assignedExecutor?.avatar ||
               req.assignedExecutorAvatar ||
-              'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&auto=format&fit=crop&q=80',
+              '',
             acceptedOfferPrice: acceptedOff?.price || req.finalPrice || null,
-            budgetMin: req.budget?.min || req.budgetMin || 120,
-            budgetMax: req.budget?.max || req.budgetMax || 250,
-            price: `${req.budget?.min || req.budgetMin || 120} - ${req.budget?.max || req.budgetMax || 250}`,
-            addressName: req.addressName || req.location?.addressName || 'كفر الشيخ، مصر',
+            budgetMin: req.budget?.min || req.budgetMin || 0,
+            budgetMax: req.budget?.max || req.budgetMax || 0,
+            price: `${req.budget?.min || req.budgetMin || 0} - ${req.budget?.max || req.budgetMax || 0}`,
+            addressName: req.addressName || req.location?.addressName || '',
             requesterName: req.requesterName || req.requester?.name || 'طالب مساعدة',
             requesterPhone: req.requesterPhone || req.requester?.phone || '',
             requesterAvatar:
               req.requesterAvatar ||
               req.requester?.avatar ||
-              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
+              '',
             distanceKm: routeOrigin
               ? getDistanceFromLatLonInKm(routeOrigin[0], routeOrigin[1], lat, lng) || dist
               : dist,
@@ -869,18 +909,18 @@ export const MapScreen = ({ route, navigation }) => {
       helperName: req.requesterName,
       helperAvatar: req.requesterAvatar,
       helperCategory: req.category,
-      rating: '5.0',
-      reviews: '32',
+      rating: raw.rating?.average || raw.rating || '',
+      reviews: String(raw.rating?.count || 0),
       price: req.price,
       budgetMin: req.budgetMin,
       budgetMax: req.budgetMax,
       lat: req.lat,
       lng: req.lng,
       distanceKm: req.distanceKm,
-      durationMin: '4',
+      durationMin: '',
       address: req.addressName,
-      securityPin: '4821',
-      notes: req.description || t('orderDetails.defaultNotes'),
+      securityPin: raw.securityPin || '',
+      notes: req.description || '',
       voiceNote: voiceData,
       voiceTranscription: req.voiceTranscription || raw.voiceTranscription || voiceData?.transcription || '',
       photos: photosList,
@@ -913,11 +953,40 @@ export const MapScreen = ({ route, navigation }) => {
     }, 'offer');
   };
 
-  // Recenter GPS on User
-  const handleRecenter = () => {
-    setFlyToLocation([...userLocation]);
+  // Recenter GPS on User (with fresh high-accuracy fix on native & web)
+  const handleRecenter = async () => {
     setSelectedProviderId(null);
     setSelectedRequestId(null);
+    setFlyToLocation({ lat: userLocation[0], lng: userLocation[1], zoom: 16, _ts: Date.now() });
+
+    if (Platform.OS !== 'web') {
+      try {
+        const Location = require('expo-location');
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const fresh = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.High,
+          });
+          if (fresh?.coords) {
+            const nextPos = [fresh.coords.latitude, fresh.coords.longitude];
+            setUserLocation(nextPos);
+            setFlyToLocation({ lat: nextPos[0], lng: nextPos[1], zoom: 16, _ts: Date.now() });
+          }
+        }
+      } catch (_) {}
+    } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (pos?.coords) {
+            const nextPos = [pos.coords.latitude, pos.coords.longitude];
+            setUserLocation(nextPos);
+            setFlyToLocation({ lat: nextPos[0], lng: nextPos[1], zoom: 16, _ts: Date.now() });
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 5000 }
+      );
+    }
   };
 
   // Load recent searches on mount
@@ -1358,6 +1427,7 @@ export const MapScreen = ({ route, navigation }) => {
           onRouteCalculated={handleRouteCalculated}
           mapLayer="natural"
           flyToLocation={flyToLocation}
+          loading={loadingBackend && liveRequests.length === 0 && liveProviders.length === 0}
         />
 
         {/* Floating Live Route HUD + Optional Isolate Route Toggle */}
@@ -2749,8 +2819,8 @@ export const MapScreen = ({ route, navigation }) => {
               addressName: 'كفر الشيخ، مصر',
               budgetMin: 150,
               budgetMax: 300,
-              requesterName: 'مستغيث طارئ',
-              requesterPhone: '01002345678',
+              requesterName: user?.name || t('orderDetails.requesterLabel'),
+              requesterPhone: user?.phone || '',
             });
             setSosLoading(false);
             setSosModalVisible(false);
