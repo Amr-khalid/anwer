@@ -2,10 +2,21 @@
 // Governed by AGENTS.md & GEMINI.md - Zero Hardcoded Strings, Zero Raw Colors, Zero Emojis, 48dp Touch Targets
 // 100% Natural Map Aesthetics: Zero Watermarks, Zero "API Key Required", Zero Flags, Zero External Control Overlays
 
-import React, { useEffect, useRef, useMemo } from 'react';
-import { View, StyleSheet, Platform } from 'react-native';
+import React, { useEffect, useRef, useMemo, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Platform,
+  Animated,
+  ActivityIndicator,
+} from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { useLocalization } from '../../context/LocalizationContext';
 import { colors, THEME_CONFIG } from '../../theme/colors';
+import { spacing, radius } from '../../theme/spacing';
+import { typography } from '../../theme/typography';
+import { API_ORIGIN } from '../../services/api';
 
 // Conditional import of WebView for mobile native platforms
 let WebViewComponent = null;
@@ -48,66 +59,85 @@ const buildMapThemePayload = (c, isDark) => ({
   emergencyBorder: c.status.emergencyBorder,
 });
 
-const formatProvidersForMap = (providers = [], userLat, userLng) =>
-  providers.map((p, idx) => ({
-    id: String(p.id || p._id || idx + 1),
-    name: p.name || '',
-    category: p.category || '',
-    price: p.price || '',
-    rating: p.rating || '5.0',
-    avatar:
-      p.avatar ||
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
-    lat:
-      typeof p.lat === 'number' && !isNaN(p.lat)
-        ? p.lat
-        : userLat + Math.sin((idx + 1) * 1.7) * 0.007,
-    lng:
-      typeof p.lng === 'number' && !isNaN(p.lng)
-        ? p.lng
-        : userLng + Math.cos((idx + 1) * 1.7) * 0.008,
-  }));
+const parseEntityCoords = (item) => {
+  const coords = item?.location?.coordinates;
+  const rawLat =
+    item?.lat !== undefined && item?.lat !== null && item?.lat !== ''
+      ? Number(item.lat)
+      : Array.isArray(coords) && coords.length >= 2
+      ? Number(coords[1])
+      : NaN;
+  const rawLng =
+    item?.lng !== undefined && item?.lng !== null && item?.lng !== ''
+      ? Number(item.lng)
+      : Array.isArray(coords) && coords.length >= 2
+      ? Number(coords[0])
+      : NaN;
+  const valid =
+    Number.isFinite(rawLat) &&
+    Number.isFinite(rawLng) &&
+    (rawLat !== 0 || rawLng !== 0);
+  return valid ? { lat: rawLat, lng: rawLng } : null;
+};
 
-const formatRequestsForMap = (requests = [], userLat, userLng) =>
-  requests.map((r, idx) => ({
-    id: String(r.id || r._id || idx + 1),
-    title: (r.title || r.serviceName || '').substring(0, 24),
-    category: r.category || '',
-    urgency: r.urgency || 'normal',
-    status: r.status || 'open',
-    isAcceptedMission: Boolean(
-      r.isAcceptedAssignment ||
-        r.isMyActiveMission ||
-        r.status === 'assigned' ||
-        r.status === 'in_progress'
-    ),
-    travelMode: r.assignedTravelMode || r.travelMode || 'car',
-    routeOrigin:
-      Array.isArray(r.routeOrigin) &&
-      r.routeOrigin.length === 2 &&
-      typeof r.routeOrigin[0] === 'number' &&
-      typeof r.routeOrigin[1] === 'number'
-        ? [r.routeOrigin[0], r.routeOrigin[1]]
-        : null,
-    routeGeometry:
-      Array.isArray(r.routeGeometry) && r.routeGeometry.length >= 2
-        ? r.routeGeometry
-        : null,
-    canonicalDistanceKm: r.canonicalDistanceKm ?? null,
-    canonicalDurationMin: r.canonicalDurationMin ?? null,
-    price:
-      r.acceptedOfferPrice ||
-      r.price ||
-      (r.budget ? `${r.budget.min || 100} - ${r.budget.max || 250}` : '150 - 300'),
-    lat:
-      typeof r.lat === 'number' && !isNaN(r.lat)
-        ? r.lat
-        : userLat + Math.sin((idx + 2) * 2.3) * 0.006,
-    lng:
-      typeof r.lng === 'number' && !isNaN(r.lng)
-        ? r.lng
-        : userLng + Math.cos((idx + 2) * 2.3) * 0.007,
-  }));
+const formatProvidersForMap = (providers = []) =>
+  providers
+    .map((p, idx) => {
+      const pos = parseEntityCoords(p);
+      if (!pos) return null;
+      return {
+        id: String(p.id || p._id || idx + 1),
+        name: p.name || '',
+        category: p.category || '',
+        price: p.price || '',
+        rating: p.rating || '',
+        avatar: p.avatar || '',
+        lat: pos.lat,
+        lng: pos.lng,
+      };
+    })
+    .filter(Boolean);
+
+const formatRequestsForMap = (requests = []) =>
+  requests
+    .map((r, idx) => {
+      const pos = parseEntityCoords(r);
+      if (!pos) return null;
+      return {
+        id: String(r.id || r._id || idx + 1),
+        title: (r.title || r.serviceName || '').substring(0, 24),
+        category: r.category || '',
+        urgency: r.urgency || 'normal',
+        status: r.status || 'open',
+        isAcceptedMission: Boolean(
+          r.isAcceptedAssignment ||
+            r.isMyActiveMission ||
+            r.status === 'assigned' ||
+            r.status === 'in_progress'
+        ),
+        travelMode: r.assignedTravelMode || r.travelMode || 'car',
+        routeOrigin:
+          Array.isArray(r.routeOrigin) &&
+          r.routeOrigin.length === 2 &&
+          Number.isFinite(Number(r.routeOrigin[0])) &&
+          Number.isFinite(Number(r.routeOrigin[1]))
+            ? [Number(r.routeOrigin[0]), Number(r.routeOrigin[1])]
+            : null,
+        routeGeometry:
+          Array.isArray(r.routeGeometry) && r.routeGeometry.length >= 2
+            ? r.routeGeometry
+            : null,
+        canonicalDistanceKm: r.canonicalDistanceKm ?? null,
+        canonicalDurationMin: r.canonicalDurationMin ?? null,
+        price:
+          r.acceptedOfferPrice ||
+          r.price ||
+          (r.budget ? `${r.budget.min || 0} - ${r.budget.max || 0}` : ''),
+        lat: pos.lat,
+        lng: pos.lng,
+      };
+    })
+    .filter(Boolean);
 
 export const RealMapView = ({
   userLocation = [31.1107, 30.9388], // Kafr El-Sheikh [lat, lng]
@@ -122,19 +152,34 @@ export const RealMapView = ({
   mapLayer = 'natural', // 'natural' | 'hot'
   flyToLocation = null, // [lat, lng]
   zoom = 15,
+  loading = false,
   style,
 }) => {
   const { colors: themeColors, isDark } = useTheme();
+  const { t, isRTL } = useLocalization();
   const currentColors = themeColors || colors;
   const iframeRef = useRef(null);
   const webViewRef = useRef(null);
+  const [isMapReady, setIsMapReady] = useState(false);
+
+  useEffect(() => {
+    const fallbackTimer = setTimeout(() => {
+      setIsMapReady(true);
+    }, 3500);
+    return () => clearTimeout(fallbackTimer);
+  }, []);
 
   const postToMap = (payload) => {
     const msg = typeof payload === 'string' ? payload : JSON.stringify(payload);
     if (Platform.OS === 'web' && iframeRef.current && iframeRef.current.contentWindow) {
       iframeRef.current.contentWindow.postMessage(msg, '*');
-    } else if (webViewRef.current && webViewRef.current.postMessage) {
-      webViewRef.current.postMessage(msg);
+    } else if (webViewRef.current) {
+      if (typeof webViewRef.current.injectJavaScript === 'function') {
+        const js = `try{if(window.__handleNativeMsg){window.__handleNativeMsg(${msg});}}catch(e){};true;`;
+        webViewRef.current.injectJavaScript(js);
+      } else if (typeof webViewRef.current.postMessage === 'function') {
+        webViewRef.current.postMessage(msg);
+      }
     }
   };
 
@@ -194,14 +239,14 @@ export const RealMapView = ({
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   
-  <!-- High-reliability cascading Leaflet CSS (Local offline first, then Cloudflare, jsDelivr, unpkg) -->
-  <link rel="stylesheet" href="http://localhost:5000/static/leaflet/leaflet.css" />
+  <!-- High-reliability cascading Leaflet CSS (Hosted backend first, then Cloudflare, jsDelivr, unpkg) -->
+  <link rel="stylesheet" href="${API_ORIGIN}/static/leaflet/leaflet.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 
-  <!-- High-reliability cascading Leaflet JS (Local offline first, then Cloudflare, jsDelivr, unpkg) -->
-  <script src="http://localhost:5000/static/leaflet/leaflet.js"></script>
+  <!-- High-reliability cascading Leaflet JS (Hosted backend first, then Cloudflare, jsDelivr, unpkg) -->
+  <script src="${API_ORIGIN}/static/leaflet/leaflet.js"></script>
   <script>
     if (!window.L) {
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"><\\/script>');
@@ -399,6 +444,17 @@ export const RealMapView = ({
       height: calc(100%);
       object-fit: cover;
     }
+    .provider-pin-initial {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--primary-bg);
+      color: var(--primary);
+      font-weight: 800;
+      font-size: ${cssPx(12)};
+    }
     .provider-online-dot {
       width: ${cssPx(8)};
       height: ${cssPx(8)};
@@ -543,6 +599,16 @@ export const RealMapView = ({
     var map, currentTileLayer, tileLayers, markersGroup, activeRouteGroup, userMarker;
     var markerMap = {}, requestMarkerMap = {};
     var vehicleAnimTimer = null, vehicleMarker = null, drawnRouteKey = '';
+    var pendingNativeMsgs = [];
+
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
 
     function applyThemePayload(p) {
       if (!p) return;
@@ -638,12 +704,19 @@ export const RealMapView = ({
       // Add Provider Markers
       (providersData || []).forEach(function(p) {
         var isSel = (String(p.id) === String(currentSelectedId));
-        var iconHtml = '<div class="provider-pin-wrap ' + (isSel ? 'selected' : '') + '" id="pin-' + p.id + '">' +
+        var safeAvatar = escapeHtml(p.avatar || '');
+        var safeInitial = escapeHtml(((p.name || 'م').trim().charAt(0) || 'م').toUpperCase());
+        var safePrice = escapeHtml(p.price || '');
+        var avatarInner = safeAvatar
+          ? '<img class="provider-pin-img" src="' + safeAvatar + '" onerror="this.remove()" alt="" />'
+          : '<div class="provider-pin-initial">' + safeInitial + '</div>';
+        var priceBubbleHtml = safePrice ? '<div class="provider-price-bubble">' + safePrice + ' ج.م</div>' : '';
+        var iconHtml = '<div class="provider-pin-wrap ' + (isSel ? 'selected' : '') + '" id="pin-' + escapeHtml(p.id) + '">' +
           '<div class="provider-pin-circle">' +
-            '<img class="provider-pin-img" src="' + p.avatar + '" alt="" />' +
+            avatarInner +
             '<div class="provider-online-dot"></div>' +
           '</div>' +
-          '<div class="provider-price-bubble">' + p.price + ' ج.م</div>' +
+          priceBubbleHtml +
         '</div>';
 
         var pIcon = L.divIcon({
@@ -668,15 +741,17 @@ export const RealMapView = ({
         var pinFill = r.isAcceptedMission ? themePalette.primaryDark : (isSel ? themePalette.emergencyDark : themePalette.emergency);
         var pinStroke = themePalette.surface;
         var priceText = r.price ? (String(r.price).indexOf('ج.م') !== -1 ? r.price : r.price + ' ج.م') : '150 ج.م';
-        var iconHtml = '<div class="request-pin-wrap ' + (isSel ? 'selected' : '') + '" id="req-pin-' + r.id + '" title="' + r.title + '">' +
-          '<div class="request-title-bubble">' + r.title + '</div>' +
+        var safeTitle = escapeHtml(r.title);
+        var safePrice = escapeHtml(priceText);
+        var iconHtml = '<div class="request-pin-wrap ' + (isSel ? 'selected' : '') + '" id="req-pin-' + escapeHtml(r.id) + '" title="' + safeTitle + '">' +
+          '<div class="request-title-bubble">' + safeTitle + '</div>' +
           '<div class="request-pin-svg-wrap">' +
             '<svg width="22" height="28" viewBox="0 0 22 28" fill="none" xmlns="http://www.w3.org/2000/svg">' +
               '<path d="M11 0.5C5.2 0.5 0.5 5.2 0.5 11C0.5 18.5 9.5 26.5 11 27.5C12.5 26.5 21.5 18.5 21.5 11C21.5 5.2 16.8 0.5 11 0.5Z" fill="' + pinFill + '" stroke="' + pinStroke + '" stroke-width="1.5" />' +
               '<circle cx="11" cy="11" r="3.5" fill="' + pinStroke + '" />' +
             '</svg>' +
           '</div>' +
-          '<div class="request-price-bubble">' + priceText + '</div>' +
+          '<div class="request-price-bubble">' + safePrice + '</div>' +
         '</div>';
 
         var rIcon = L.divIcon({
@@ -812,6 +887,14 @@ export const RealMapView = ({
 
       renderMarkers();
       syncActiveRoute(true);
+      if (pendingNativeMsgs.length > 0) {
+        var queued = pendingNativeMsgs.slice();
+        pendingNativeMsgs = [];
+        for (var q = 0; q < queued.length; q++) {
+          processNativeMessage(queued[q]);
+        }
+      }
+      sendToApp({ type: 'MAP_READY' });
     }
 
     function purgeWatermarks() {
@@ -868,7 +951,8 @@ export const RealMapView = ({
       }
 
       try {
-        var bounds = L.latLngBounds([origin, [pLat, pLng]]);
+        var fitPts = [origin, [pLat, pLng]].concat(Array.isArray(routePts) ? routePts : []);
+        var bounds = L.latLngBounds(fitPts);
         map.fitBounds(bounds, { padding: [70, 70], maxZoom: 16 });
       } catch (err) {}
 
@@ -923,10 +1007,20 @@ export const RealMapView = ({
       else if (modeStr === 'motorbike' || modeStr === 'motorcycle' || modeStr === 'moto' || modeStr === 'bike') osrmProfile = 'bike';
 
       var osrmUrl = 'https://router.project-osrm.org/route/v1/' + osrmProfile + '/' + uLng + ',' + uLat + ';' + pLng + ',' + pLat + '?overview=full&geometries=geojson';
+      var settled = false;
+      var fetchTimer = setTimeout(function() {
+        if (!settled) {
+          settled = true;
+          fallbackStraightLine(provider, origin);
+        }
+      }, 7000);
 
       fetch(osrmUrl)
         .then(function(res) { return res.json(); })
         .then(function(data) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(fetchTimer);
           if (data && data.code === 'Ok' && data.routes && data.routes.length > 0) {
             var route = data.routes[0];
             var distKm = (route.distance / 1000).toFixed(1);
@@ -947,6 +1041,9 @@ export const RealMapView = ({
           }
         })
         .catch(function() {
+          if (settled) return;
+          settled = true;
+          clearTimeout(fetchTimer);
           fallbackStraightLine(provider, origin);
         });
     }
@@ -956,7 +1053,8 @@ export const RealMapView = ({
       var origin = (customOrigin && customOrigin.length === 2) ? customOrigin : userPos;
       var pLat = provider.lat;
       var pLng = provider.lng;
-      var fallbackLine = L.polyline([origin, [pLat, pLng]], {
+      var linePts = [origin, [pLat, pLng]];
+      var fallbackLine = L.polyline(linePts, {
         color: themePalette.primary,
         weight: 4,
         dashArray: '6, 8',
@@ -976,8 +1074,13 @@ export const RealMapView = ({
       var time = Math.max(1, Math.round((dist / 30) * 60));
 
       if (provider.isAcceptedMission) {
-        placeLiveVehicleMarker([origin, [pLat, pLng]], time, provider.travelMode);
+        placeLiveVehicleMarker(linePts, time, provider.travelMode);
       }
+
+      try {
+        var bounds = L.latLngBounds(linePts);
+        map.fitBounds(bounds, { padding: [70, 70], maxZoom: 16 });
+      } catch (err) {}
 
       sendToApp({
         type: 'ROUTE_CALCULATED',
@@ -985,7 +1088,8 @@ export const RealMapView = ({
         distanceKm: dist,
         durationMin: time,
         originLat: origin[0],
-        originLng: origin[1]
+        originLng: origin[1],
+        routeGeometry: linePts
       });
     }
 
@@ -998,11 +1102,14 @@ export const RealMapView = ({
       }
     }
 
-    // Handle messages sent from React Native to the map
-    window.addEventListener('message', function(event) {
+    function processNativeMessage(data) {
       try {
-        var data = (typeof event.data === 'string') ? JSON.parse(event.data) : event.data;
+        if (typeof data === 'string') data = JSON.parse(data);
         if (!data || !data.type) return;
+        if (!map) {
+          pendingNativeMsgs.push(data);
+          return;
+        }
 
         if (data.type === 'SYNC_DATA') {
           if (typeof data.trackCenter === 'boolean') {
@@ -1034,10 +1141,11 @@ export const RealMapView = ({
             if (window.searchDestinationMarker) {
               try { map.removeLayer(window.searchDestinationMarker); } catch(e) {}
             }
+            var safeLabel = escapeHtml(data.label);
             var sIcon = L.divIcon({
               className: '',
               html: '<div style="display:flex;flex-direction:column;align-items:center;">' +
-                      '<div style="background:' + themePalette.textPrimary + ';color:' + themePalette.textInverse + ';font-size:11px;font-weight:700;padding:3px 9px;border-radius:12px;box-shadow:0 2px 8px ' + themePalette.shadowDark + ';white-space:nowrap;margin-bottom:3px;border:1px solid ' + themePalette.surface + ';">' + data.label + '</div>' +
+                      '<div style="background:' + themePalette.textPrimary + ';color:' + themePalette.textInverse + ';font-size:11px;font-weight:700;padding:3px 9px;border-radius:12px;box-shadow:0 2px 8px ' + themePalette.shadowDark + ';white-space:nowrap;margin-bottom:3px;border:1px solid ' + themePalette.surface + ';">' + safeLabel + '</div>' +
                       '<svg width="26" height="32" viewBox="0 0 24 30" fill="none"><path d="M12 0C5.37 0 0 5.37 0 12c0 9 12 18 12 18s12-9 12-18c0-6.63-5.37-12-12-12z" fill="' + themePalette.primary + '" stroke="' + themePalette.surface + '" stroke-width="2"/><circle cx="12" cy="12" r="4.5" fill="' + themePalette.surface + '"/></svg>' +
                     '</div>',
               iconSize: [140, 60],
@@ -1059,6 +1167,14 @@ export const RealMapView = ({
           currentTileLayer.addTo(map);
         }
       } catch (err) {}
+    }
+
+    window.__handleNativeMsg = processNativeMessage;
+    window.addEventListener('message', function(event) {
+      processNativeMessage(event && event.data);
+    });
+    document.addEventListener('message', function(event) {
+      processNativeMessage(event && event.data);
     });
 
     if (document.readyState === 'loading') {
@@ -1073,6 +1189,10 @@ export const RealMapView = ({
 
   const dispatchMapEvent = (data) => {
     if (!data || !data.type) return;
+    if (data.type === 'MAP_READY') {
+      syncInitialMapState();
+      return;
+    }
     const snap = latestStateRef.current;
     if (data.type === 'SELECT_PROVIDER' && snap.onSelectProvider) {
       snap.onSelectProvider(data.providerId);
@@ -1098,6 +1218,7 @@ export const RealMapView = ({
   };
 
   const syncInitialMapState = () => {
+    setIsMapReady(true);
     const snap = latestStateRef.current;
     const uLat = snap.userLocation[0];
     const uLng = snap.userLocation[1];
@@ -1176,10 +1297,11 @@ export const RealMapView = ({
     });
   }, [themePayload]);
 
-  // On Web: render high-performance sandbox iframe
-  if (Platform.OS === 'web') {
-    return (
-      <View style={[styles.mapContainer, { backgroundColor: currentColors.map.background }, style]}>
+  const showSkeleton = Boolean(loading) || !isMapReady;
+
+  const renderMapSurface = () => {
+    if (Platform.OS === 'web') {
+      return (
         <iframe
           ref={iframeRef}
           title="Interactive Map"
@@ -1191,20 +1313,20 @@ export const RealMapView = ({
             border: 'none',
           }}
         />
-      </View>
-    );
-  }
+      );
+    }
 
-  // On Native: render WebView
-  if (WebViewComponent) {
-    return (
-      <View style={[styles.mapContainer, { backgroundColor: currentColors.map.background }, style]}>
+    if (WebViewComponent) {
+      return (
         <WebViewComponent
           ref={webViewRef}
-          source={{ html: mapHtml }}
+          source={{ html: mapHtml, baseUrl: API_ORIGIN }}
           originWhitelist={['*']}
           javaScriptEnabled={true}
           domStorageEnabled={true}
+          mixedContentMode="always"
+          geolocationEnabled={true}
+          allowsInlineMediaPlayback={true}
           onLoadEnd={syncInitialMapState}
           onMessage={(event) => {
             try {
@@ -1214,11 +1336,155 @@ export const RealMapView = ({
           }}
           style={styles.webView}
         />
-      </View>
-    );
-  }
+      );
+    }
 
-  return <View style={[styles.mapContainer, { backgroundColor: currentColors.map.background }, style]} />;
+    return null;
+  };
+
+  return (
+    <View style={[styles.mapContainer, { backgroundColor: currentColors.map.background }, style]}>
+      {renderMapSurface()}
+      <MapSkeletonOverlay
+        visible={showSkeleton}
+        colors={currentColors}
+        label={t('mapDrawer.loadingShort')}
+        isRTL={isRTL}
+      />
+    </View>
+  );
+};
+
+/**
+ * Architectural animated skeleton overlay displayed while Leaflet & live backend
+ * markers load, preventing blank flash and fading out smoothly on readiness.
+ */
+const MapSkeletonOverlay = ({ visible, colors: c, label, isRTL }) => {
+  const [rendered, setRendered] = useState(visible);
+  const fadeAnim = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const shimmerAnim = useRef(new Animated.Value(0.45)).current;
+  const useNative = Platform.OS !== 'web';
+
+  useEffect(() => {
+    if (!rendered) return undefined;
+    const pulse = Animated.loop(
+      Animated.sequence([
+        Animated.timing(shimmerAnim, {
+          toValue: 0.9,
+          duration: 800,
+          useNativeDriver: useNative,
+        }),
+        Animated.timing(shimmerAnim, {
+          toValue: 0.45,
+          duration: 800,
+          useNativeDriver: useNative,
+        }),
+      ])
+    );
+    pulse.start();
+    return () => pulse.stop();
+  }, [rendered, shimmerAnim, useNative]);
+
+  useEffect(() => {
+    if (visible) {
+      setRendered(true);
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 160,
+        useNativeDriver: useNative,
+      }).start();
+    } else {
+      Animated.timing(fadeAnim, {
+        toValue: 0,
+        duration: 280,
+        useNativeDriver: useNative,
+      }).start(({ finished }) => {
+        if (finished) setRendered(false);
+      });
+    }
+  }, [visible, fadeAnim, useNative]);
+
+  if (!rendered) return null;
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.skeletonOverlay,
+        { backgroundColor: c.map.background, opacity: fadeAnim },
+      ]}
+    >
+      {/* Subtle Road & Block Skeleton Silhouettes */}
+      <Animated.View
+        style={[
+          styles.skeletonRoadHTop,
+          { backgroundColor: c.map.road, opacity: shimmerAnim },
+        ]}
+      />
+      <Animated.View
+        style={[
+          styles.skeletonRoadHBot,
+          { backgroundColor: c.map.road, opacity: shimmerAnim },
+        ]}
+      />
+      <Animated.View
+        style={[
+          styles.skeletonRoadVLeft,
+          { backgroundColor: c.map.road, opacity: shimmerAnim },
+        ]}
+      />
+      <Animated.View
+        style={[
+          styles.skeletonRoadVRight,
+          { backgroundColor: c.map.road, opacity: shimmerAnim },
+        ]}
+      />
+      <Animated.View
+        style={[
+          styles.skeletonBlockPark,
+          { backgroundColor: c.map.park, opacity: shimmerAnim },
+        ]}
+      />
+      <Animated.View
+        style={[
+          styles.skeletonPinDotA,
+          {
+            backgroundColor: c.primaryBg,
+            borderColor: c.primaryBorder,
+            opacity: shimmerAnim,
+          },
+        ]}
+      />
+      <Animated.View
+        style={[
+          styles.skeletonPinDotB,
+          {
+            backgroundColor: c.primaryBg,
+            borderColor: c.primaryBorder,
+            opacity: shimmerAnim,
+          },
+        ]}
+      />
+
+      {/* Centered Loading Pill */}
+      <View
+        style={[
+          styles.loadingPill,
+          {
+            backgroundColor: c.surface,
+            borderColor: c.border,
+            shadowColor: c.shadowDark,
+            flexDirection: isRTL ? 'row-reverse' : 'row',
+          },
+        ]}
+      >
+        <ActivityIndicator size="small" color={c.primary} />
+        <Text style={[styles.loadingPillText, { color: c.textPrimary }]}>
+          {label}
+        </Text>
+      </View>
+    </Animated.View>
+  );
 };
 
 const styles = StyleSheet.create({
@@ -1227,9 +1493,93 @@ const styles = StyleSheet.create({
     height: '100%',
     backgroundColor: colors.map.background,
     overflow: 'hidden',
+    position: 'relative',
   },
   webView: {
     flex: 1,
     backgroundColor: 'transparent',
+  },
+  skeletonOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 5,
+    justifyContent: 'center',
+    alignItems: 'center',
+    overflow: 'hidden',
+  },
+  skeletonRoadHTop: {
+    position: 'absolute',
+    top: '28%',
+    left: -16,
+    right: -16,
+    height: 10,
+    transform: [{ rotate: '-4deg' }],
+  },
+  skeletonRoadHBot: {
+    position: 'absolute',
+    top: '68%',
+    left: -16,
+    right: -16,
+    height: 8,
+    transform: [{ rotate: '3deg' }],
+  },
+  skeletonRoadVLeft: {
+    position: 'absolute',
+    top: -16,
+    bottom: -16,
+    left: '26%',
+    width: 9,
+    transform: [{ rotate: '4deg' }],
+  },
+  skeletonRoadVRight: {
+    position: 'absolute',
+    top: -16,
+    bottom: -16,
+    right: '24%',
+    width: 8,
+    transform: [{ rotate: '-3deg' }],
+  },
+  skeletonBlockPark: {
+    position: 'absolute',
+    top: '14%',
+    right: '10%',
+    width: 72,
+    height: 44,
+    borderRadius: radius.md,
+  },
+  skeletonPinDotA: {
+    position: 'absolute',
+    top: '26%',
+    left: '24%',
+    width: 18,
+    height: 18,
+    borderRadius: radius.full,
+    borderWidth: 2,
+  },
+  skeletonPinDotB: {
+    position: 'absolute',
+    bottom: '24%',
+    right: '22%',
+    width: 16,
+    height: 16,
+    borderRadius: radius.full,
+    borderWidth: 2,
+  },
+  loadingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 3,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  loadingPillText: {
+    ...typography.caption,
+    fontSize: 12,
+    fontWeight: '700',
   },
 });
