@@ -2,6 +2,7 @@
 // Governed by AGENTS.md & GEMINI.md - Zero Hardcoded Strings, Zero Raw Colors, Executive Polish
 
 import { Platform } from 'react-native';
+import * as Speech from 'expo-speech';
 import { requestService } from '../services/requestService';
 import {
   decodeAudioTo16kMono,
@@ -163,6 +164,67 @@ export function buildTitleAndDescriptionSpeech(title = '', description = '', tit
  * Automatically picks the clearest natural voice per language with gentle warmth and unhurried cadence
  */
 export function speakText(text, { onStart, onEnd, onError } = {}) {
+  const prepared = formatSpeechText(text);
+  if (!prepared) {
+    if (onEnd) onEnd();
+    return () => {};
+  }
+
+  const lang = detectLanguage(prepared);
+
+  if (Platform.OS !== 'web') {
+    let canceled = false;
+    (async () => {
+      try {
+        await Speech.stop().catch(() => {});
+        if (canceled) return;
+        let selectedVoiceIdentifier;
+        try {
+          const voices = await Speech.getAvailableVoicesAsync();
+          const picked = pickSoftClearVoice(
+            (voices || []).map((v) => ({ name: v.name, lang: v.language, identifier: v.identifier })),
+            lang
+          );
+          if (picked?.identifier) selectedVoiceIdentifier = picked.identifier;
+        } catch (_) {}
+
+        if (canceled) return;
+        Speech.speak(prepared, {
+          language: lang === 'ar' ? 'ar-EG' : 'en-US',
+          voice: selectedVoiceIdentifier,
+          pitch: 1.0,
+          rate: 0.92,
+          volume: 1.0,
+          onStart: () => {
+            if (!canceled && onStart) onStart();
+          },
+          onDone: () => {
+            if (!canceled && onEnd) onEnd();
+          },
+          onStopped: () => {
+            if (!canceled && onEnd) onEnd();
+          },
+          onError: (err) => {
+            if (!canceled) {
+              if (onError) onError(err);
+              else if (onEnd) onEnd();
+            }
+          },
+        });
+      } catch (err) {
+        if (!canceled) {
+          if (onError) onError(err);
+          else if (onEnd) onEnd();
+        }
+      }
+    })();
+
+    return () => {
+      canceled = true;
+      Speech.stop().catch(() => {});
+    };
+  }
+
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     if (onEnd) onEnd();
     return () => {};
@@ -171,13 +233,6 @@ export function speakText(text, { onStart, onEnd, onError } = {}) {
   try {
     window.speechSynthesis.cancel();
 
-    const prepared = formatSpeechText(text);
-    if (!prepared) {
-      if (onEnd) onEnd();
-      return () => {};
-    }
-
-    const lang = detectLanguage(prepared);
     const targetLang = lang === 'ar' ? 'ar-EG' : 'en-US';
     const utterance = new SpeechSynthesisUtterance(prepared);
     utterance.lang = targetLang;
@@ -212,6 +267,10 @@ export function speakText(text, { onStart, onEnd, onError } = {}) {
  * Stop any active text-to-speech reading
  */
 export function stopSpeaking() {
+  if (Platform.OS !== 'web') {
+    Speech.stop().catch(() => {});
+    return;
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
@@ -396,8 +455,10 @@ export async function extractVoiceNoteText({
     };
   }
 
-  if (isPlayableAudio && pcm && pcm.length > 0) {
-    if (!hasSpeechEnergy) {
+  const canRunCloudStt = Boolean(audioUri && typeof audioUri === 'string' && audioUri.startsWith('data:audio'));
+
+  if ((isPlayableAudio && pcm && pcm.length > 0) || (Platform.OS !== 'web' && canRunCloudStt)) {
+    if (isPlayableAudio && !hasSpeechEnergy) {
       return {
         text: '',
         durationSec: detectedDuration,
@@ -408,7 +469,7 @@ export async function extractVoiceNoteText({
     }
 
     // 1. Optional Cloud Whisper / Gemini endpoint (when server env key is present)
-    if (audioUri.startsWith('data:audio')) {
+    if (canRunCloudStt) {
       try {
         if (typeof onProgress === 'function') {
           onProgress({ stage: 'cloud', percent: 20 });
@@ -428,22 +489,24 @@ export async function extractVoiceNoteText({
       } catch (_) {}
     }
 
-    // 2. Local In-Browser Whisper AI Worker (zero API keys required)
-    try {
-      const whisperText = await transcribeAudioWithLocalWhisper(pcm, {
-        locale,
-        onProgress,
-      });
-      if (whisperText) {
-        return {
-          text: whisperText,
-          durationSec: detectedDuration,
-          hasSpeechEnergy: true,
-          source: 'whisper_ai',
-        };
+    // 2. Local In-Browser Whisper AI Worker (zero API keys required, Web)
+    if (isPlayableAudio && pcm && pcm.length > 0) {
+      try {
+        const whisperText = await transcribeAudioWithLocalWhisper(pcm, {
+          locale,
+          onProgress,
+        });
+        if (whisperText) {
+          return {
+            text: whisperText,
+            durationSec: detectedDuration,
+            hasSpeechEnergy: true,
+            source: 'whisper_ai',
+          };
+        }
+      } catch (err) {
+        console.warn('Local Whisper extraction issue:', err);
       }
-    } catch (err) {
-      console.warn('Local Whisper extraction issue:', err);
     }
   }
 
