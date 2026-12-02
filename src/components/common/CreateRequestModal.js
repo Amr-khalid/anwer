@@ -24,7 +24,7 @@ import { RealMapView } from './RealMapView';
 import { VoiceWaveform } from './VoiceWaveform';
 import { requestService } from '../../services/requestService';
 import { geocodingService } from '../../services/geocodingService';
-import { audioService } from '../../utils/audioPlayer';
+import { audioService, isPlayableAudioUri } from '../../utils/audioPlayer';
 import { analyzeServiceRequest } from '../../ai/localAssistantBrain';
 import {
   SERVICE_CATEGORIES,
@@ -170,8 +170,8 @@ export const CreateRequestModal = ({
   const [urgency, setUrgency] = useState('immediate');
   const [budgetMin, setBudgetMin] = useState('100');
   const [budgetMax, setBudgetMax] = useState('250');
-  const [requesterName, setRequesterName] = useState(user?.name || 'أحمد الشناوي');
-  const [requesterPhone, setRequesterPhone] = useState(user?.phone || '01012345678');
+  const [requesterName, setRequesterName] = useState(user?.name || '');
+  const [requesterPhone, setRequesterPhone] = useState(user?.phone || '');
   const [allowRoutePreview, setAllowRoutePreview] = useState(true);
 
   // Synchronize user info, initial category, and Smart Assistant prefillData
@@ -357,12 +357,7 @@ export const CreateRequestModal = ({
 
   const handleToggleVoicePreview = () => {
     if (isPlayingVoicePreview) {
-      const isRealFile = Boolean(
-        recordedVoiceUri &&
-          (recordedVoiceUri.startsWith('data:audio') ||
-            recordedVoiceUri.startsWith('http') ||
-            recordedVoiceUri.startsWith('blob:'))
-      );
+      const isRealFile = isPlayableAudioUri(recordedVoiceUri);
       if (isRealFile) {
         audioService.pause();
       } else {
@@ -371,7 +366,7 @@ export const CreateRequestModal = ({
       setIsPlayingVoicePreview(false);
     } else {
       setIsPlayingVoicePreview(true);
-      if (recordedVoiceUri && (recordedVoiceUri.startsWith('data:audio') || recordedVoiceUri.startsWith('http') || recordedVoiceUri.startsWith('blob:'))) {
+      if (isPlayableAudioUri(recordedVoiceUri)) {
         audioService.play(recordedVoiceUri, {
           fallbackDuration: voiceDuration || previewDuration || 8,
           onProgress: (cur, dur) => {
@@ -408,7 +403,7 @@ export const CreateRequestModal = ({
   // Timer simulation for TTS fallback waveform progress
   useEffect(() => {
     let timer;
-    const isRealFile = Boolean(recordedVoiceUri && (recordedVoiceUri.startsWith('data:audio') || recordedVoiceUri.startsWith('http') || recordedVoiceUri.startsWith('blob:')));
+    const isRealFile = isPlayableAudioUri(recordedVoiceUri);
     if (isPlayingVoicePreview && !isRealFile) {
       timer = setInterval(() => {
         setPreviewCurrentTime((prev) => {
@@ -430,14 +425,6 @@ export const CreateRequestModal = ({
     if (attachedPhotos.length >= 5) return;
     setIsCompressing(true);
 
-    const SAMPLE_PROBLEM_PHOTOS = [
-      'https://images.unsplash.com/photo-1581244277943-fe4a9c777189?w=600&auto=format&fit=crop&q=80',
-      'https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=600&auto=format&fit=crop&q=80',
-      'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=600&auto=format&fit=crop&q=80',
-      'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=600&auto=format&fit=crop&q=80',
-      'https://images.unsplash.com/photo-1581578731548-c64695cc6952?w=600&auto=format&fit=crop&q=80',
-    ];
-
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       const input = document.createElement('input');
       input.type = 'file';
@@ -458,21 +445,11 @@ export const CreateRequestModal = ({
             newCompressed.push(compressed);
           }
           setAttachedPhotos((prev) => [...prev, ...newCompressed]);
-          setIsCompressing(false);
-          return;
         }
-        const nextSample =
-          SAMPLE_PROBLEM_PHOTOS[attachedPhotos.length % SAMPLE_PROBLEM_PHOTOS.length];
-        const compressed = await compressImage(nextSample, 1280, 0.72);
-        setAttachedPhotos((prev) => [...prev, compressed]);
         setIsCompressing(false);
       };
       input.click();
     } else {
-      const nextSample =
-        SAMPLE_PROBLEM_PHOTOS[attachedPhotos.length % SAMPLE_PROBLEM_PHOTOS.length];
-      const compressed = await compressImage(nextSample, 1280, 0.72);
-      setAttachedPhotos((prev) => [...prev, compressed]);
       setIsCompressing(false);
     }
   };
@@ -515,11 +492,41 @@ export const CreateRequestModal = ({
     await resolveAddressFromCoords(latVal, lngVal, true);
   };
 
-  const handleUseCurrentGps = () => {
+  const handleUseCurrentGps = async () => {
     hasManualPinRef.current = false;
     setIsLocatingGps(true);
     const fallbackLat = Array.isArray(myGpsLocation) ? myGpsLocation[0] : initialLocation[0];
     const fallbackLng = Array.isArray(myGpsLocation) ? myGpsLocation[1] : initialLocation[1];
+
+    if (Platform.OS !== 'web') {
+      try {
+        const Location = require('expo-location');
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          try {
+            const last = await Location.getLastKnownPositionAsync({ maxAge: 180000 });
+            if (last?.coords) {
+              applyResolvedCoords(last.coords.latitude, last.coords.longitude, true);
+            }
+          } catch (_) {}
+
+          const current = await Promise.race([
+            Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.High,
+              mayShowUserSettingsDialog: true,
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('gps_timeout')), 7000)),
+          ]).catch(() => null);
+
+          if (current?.coords) {
+            await applyResolvedCoords(current.coords.latitude, current.coords.longitude, true);
+            return;
+          }
+        }
+      } catch (_) {}
+      await applyResolvedCoords(fallbackLat, fallbackLng, true);
+      return;
+    }
 
     if (typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
@@ -562,33 +569,66 @@ export const CreateRequestModal = ({
   // Auto-point map & arrow toward user's live GPS when entering Step 2
   useEffect(() => {
     if (!visible || step !== 2) return undefined;
+    let mounted = true;
     if (!hasManualPinRef.current) {
       handleUseCurrentGps();
     }
     let watchId = null;
-    if (typeof navigator !== 'undefined' && navigator.geolocation && navigator.geolocation.watchPosition) {
+    let nativeWatchSub = null;
+
+    const handleLiveFix = (lat, lng) => {
+      if (!mounted || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const livePt = [lat, lng];
+      setMyGpsLocation(livePt);
+      setGpsVerified(true);
+      if (!hasManualPinRef.current) {
+        const movedMeters = calcDistanceMeters(livePt, coordinates);
+        setCoordinates(livePt);
+        setFlyToLocation({ lat: livePt[0], lng: livePt[1], zoom: 16, _ts: Date.now() });
+        if (movedMeters > 15) {
+          resolveAddressFromCoords(livePt[0], livePt[1], false);
+        }
+      }
+    };
+
+    if (Platform.OS !== 'web') {
+      (async () => {
+        try {
+          const Location = require('expo-location');
+          const { status } = await Location.requestForegroundPermissionsAsync();
+          if (status === 'granted' && mounted) {
+            nativeWatchSub = await Location.watchPositionAsync(
+              {
+                accuracy: Location.Accuracy.High,
+                timeInterval: 3500,
+                distanceInterval: 8,
+              },
+              (pos) => {
+                if (pos?.coords) handleLiveFix(pos.coords.latitude, pos.coords.longitude);
+              }
+            );
+          }
+        } catch (_) {}
+      })();
+    } else if (typeof navigator !== 'undefined' && navigator.geolocation && navigator.geolocation.watchPosition) {
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
-          if (!pos?.coords) return;
-          const livePt = [pos.coords.latitude, pos.coords.longitude];
-          setMyGpsLocation(livePt);
-          setGpsVerified(true);
-          if (!hasManualPinRef.current) {
-            const movedMeters = calcDistanceMeters(livePt, coordinates);
-            setCoordinates(livePt);
-            setFlyToLocation({ lat: livePt[0], lng: livePt[1], zoom: 16, _ts: Date.now() });
-            if (movedMeters > 15) {
-              resolveAddressFromCoords(livePt[0], livePt[1], false);
-            }
-          }
+          if (pos?.coords) handleLiveFix(pos.coords.latitude, pos.coords.longitude);
         },
         () => {},
         { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 }
       );
     }
+
     return () => {
+      mounted = false;
       if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation?.clearWatch) {
         navigator.geolocation.clearWatch(watchId);
+      }
+      if (nativeWatchSub && typeof nativeWatchSub.remove === 'function') {
+        try {
+          nativeWatchSub.remove();
+        } catch (_) {}
       }
       if (reverseGeocodeTimerRef.current) {
         clearTimeout(reverseGeocodeTimerRef.current);

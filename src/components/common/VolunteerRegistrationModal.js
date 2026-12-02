@@ -50,8 +50,8 @@ export const VolunteerRegistrationModal = ({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { t, isRTL } = useLocalization();
 
-  const [name, setName] = useState('أحمد الشناوي');
-  const [phone, setPhone] = useState('01012345678');
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [selectedDays, setSelectedDays] = useState(['sat', 'fri']);
   const [skills, setSkills] = useState('');
   const [notes, setNotes] = useState('');

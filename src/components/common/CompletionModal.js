@@ -16,6 +16,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { spacing, radius } from '../../theme/spacing';
 import { typography } from '../../theme/typography';
 import { useLocalization } from '../../context/LocalizationContext';
+import { useAuth } from '../../context/AuthContext';
 import { requestService } from '../../services/requestService';
 import { Button } from './Button';
 import { CheckCircle2, Star, Check, ShieldCheck } from 'lucide-react-native';
@@ -39,6 +40,7 @@ export const CompletionModal = ({
   const colors = themeColors || defaultColors;
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { t, isRTL } = useLocalization();
+  const { user } = useAuth();
 
   const [selectedRating, setSelectedRating] = useState(5);
   const [selectedTags, setSelectedTags] = useState(['fast']);
@@ -64,6 +66,9 @@ export const CompletionModal = ({
       await requestService.rateRequest(requestId, {
         rating: selectedRating,
         review: reviewText,
+        comment: comment.trim(),
+        reviewerId: user?._id || user?.id || '',
+        reviewerName: user?.name || '',
       });
     } catch (_) {}
   };

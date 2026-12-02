@@ -46,7 +46,6 @@ export const OrdersBottomSheetModal = ({
   const { t, isRTL } = useLocalization();
   const [activeTab, setActiveTab] = useState('active'); // 'active' | 'past'
 
-  // Default mock list if not provided
   const activeOrders = orders.filter((o) => o.status !== 'completed' && o.status !== 'canceled');
   const pastOrders = orders.filter((o) => o.status === 'completed' || o.status === 'canceled');
 
@@ -212,15 +211,20 @@ export const OrdersBottomSheetModal = ({
                     {/* Middle Row: Service & Specialist */}
                     <View style={styles.cardSpecialistRow}>
                       <View style={styles.avatarWrap}>
-                        <Image
-                          source={{
-                            uri:
-                              item.helperAvatar ||
-                              item.avatar ||
-                              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
-                          }}
-                          style={styles.avatarImg}
-                        />
+                        {(item.helperAvatar || item.avatar) ? (
+                          <Image
+                            source={{
+                              uri: item.helperAvatar || item.avatar,
+                            }}
+                            style={styles.avatarImg}
+                          />
+                        ) : (
+                          <View style={[styles.avatarImg, styles.avatarFallbackBox]}>
+                            <Text style={styles.avatarFallbackText}>
+                              {(item.helperName || item.technicianName || item.serviceName || item.title || 'خ').trim().charAt(0).toUpperCase()}
+                            </Text>
+                          </View>
+                        )}
                         {isActive ? <View style={styles.onlineBadge} /> : null}
                       </View>
 
@@ -560,6 +564,18 @@ const createStyles = (colors) => StyleSheet.create({
     height: orderAvatarDim,
     borderRadius: radius.full,
     backgroundColor: colors.surfaceSubtle,
+  },
+  avatarFallbackBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primaryBg,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+  },
+  avatarFallbackText: {
+    ...typography.bodyMedium,
+    color: colors.primary,
+    fontWeight: '800',
   },
   onlineBadge: {
     position: 'absolute',

@@ -51,7 +51,7 @@ export const MakeOfferModal = ({
   const [price, setPrice] = useState('150');
   const [arrivalMinutes, setArrivalMinutes] = useState(15);
   const [message, setMessage] = useState('');
-  const [phone, setPhone] = useState(user?.phone || '01012345678');
+  const [phone, setPhone] = useState(user?.phone || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const isOwnRequest = useMemo(() => isUserOwnRequest(request, user), [request, user]);
@@ -133,15 +133,15 @@ export const MakeOfferModal = ({
       }
 
       const offerData = {
-        requestId: request?._id || request?.id || 'req-1',
-        executorId: user?._id || user?.id || 'exec-1',
+        requestId: request?._id || request?.id || '',
+        executorId: user?._id || user?.id || '',
         price: numPrice,
         estimatedArrivalMinutes: arrivalMinutes,
         message: message.trim(),
         executorPhone: phone.trim(),
-        executorName: user?.name || t('chat.helperNameMock'),
+        executorName: user?.name || t('chat.helperRoleLabel'),
         executorAvatar: safeAvatar,
-        executorRating: user?.rating?.average || 4.9,
+        executorRating: user?.rating?.average || 0,
         ...(Number.isFinite(Number(executorLat)) && Number.isFinite(Number(executorLng))
           ? { executorLat: Number(executorLat), executorLng: Number(executorLng) }
           : {}),

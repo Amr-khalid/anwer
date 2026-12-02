@@ -28,7 +28,7 @@ import {
   buildTitleAndDescriptionSpeech,
   extractVoiceNoteText,
 } from '../../utils/mediaUtils';
-import { audioService } from '../../utils/audioPlayer';
+import { audioService, isPlayableAudioUri } from '../../utils/audioPlayer';
 import { requestService } from '../../services/requestService';
 import {
   X,
@@ -159,17 +159,9 @@ export const OrderDetailsModal = ({
 
   // Safely derive audio fields BEFORE early return so all hooks maintain invariant call order
   const rawVoice = activeOrder?.voiceNote || activeOrder?.voice || activeOrder?.audioUri || null;
-  const audioUri =
-    typeof rawVoice === 'string' &&
-    (rawVoice.startsWith('data:audio') ||
-      rawVoice.startsWith('http') ||
-      rawVoice.startsWith('blob:') ||
-      rawVoice.endsWith('.mp3') ||
-      rawVoice.endsWith('.webm') ||
-      rawVoice.endsWith('.m4a') ||
-      rawVoice.endsWith('.wav'))
-      ? rawVoice
-      : (rawVoice?.audioUri || rawVoice?.url || rawVoice?.uri || null);
+  const audioUri = isPlayableAudioUri(rawVoice)
+    ? rawVoice
+    : (rawVoice?.audioUri || rawVoice?.url || rawVoice?.uri || null);
 
   const hasRecordedVoice = Boolean(audioUri || rawVoice?.hasVoiceNote);
   const voiceDurationSec =
@@ -183,12 +175,7 @@ export const OrderDetailsModal = ({
   // Timer simulation for TTS fallback waveform progress (MUST stay before conditional return)
   useEffect(() => {
     let timer;
-    const isRealFile = Boolean(
-      audioUri &&
-        (audioUri.startsWith('data:audio') ||
-          audioUri.startsWith('http') ||
-          audioUri.startsWith('blob:'))
-    );
+    const isRealFile = isPlayableAudioUri(audioUri);
     if (visible && isPlayingRealVoice && !isRealFile) {
       timer = setInterval(() => {
         setAudioCurrentTime((prev) => {
@@ -257,7 +244,7 @@ export const OrderDetailsModal = ({
     safeString(activeOrder.assignedExecutor?.name) ||
     safeString(activeOrder.requesterName) ||
     safeString(activeOrder.requester?.name) ||
-    t('lamarDesign.provider1Name');
+    (isAssigned ? t('chat.helperRoleLabel') : t('orderDetails.requesterLabel'));
 
   const rawAvatar =
     activeOrder.helperAvatar ||
@@ -269,13 +256,13 @@ export const OrderDetailsModal = ({
   const helperAvatar =
     rawAvatar && typeof rawAvatar === 'string' && rawAvatar.trim()
       ? rawAvatar.trim()
-      : 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80';
+      : '';
 
   const helperCategory =
     safeString(activeOrder.helperCategory) ||
     safeString(activeOrder.categoryLabel) ||
     safeString(activeOrder.category) ||
-    t('lamarDesign.provider1Category');
+    '';
 
   const contactPhone =
     safeString(activeOrder.helperPhone) ||
@@ -283,41 +270,43 @@ export const OrderDetailsModal = ({
     safeString(activeOrder.requesterPhone) ||
     safeString(activeOrder.requester?.phone) ||
     safeString(activeOrder.phone) ||
-    '01012345678';
+    '';
 
   const rawRating =
     typeof activeOrder.rating === 'object' && activeOrder.rating !== null
-      ? activeOrder.rating?.average ?? 5.0
-      : activeOrder.rating ?? 5.0;
-  const rating = String((Number(rawRating) || 5.0).toFixed(1));
+      ? activeOrder.rating?.average ?? 0
+      : activeOrder.rating ?? 0;
+  const rating = Number(rawRating) > 0 ? String(Number(rawRating).toFixed(1)) : '';
   const rawReviews =
     typeof activeOrder.rating === 'object' && activeOrder.rating !== null
-      ? activeOrder.rating?.count ?? activeOrder.reviews ?? 32
-      : activeOrder.reviews ?? 32;
-  const reviews = String(rawReviews);
+      ? activeOrder.rating?.count ?? activeOrder.reviews ?? 0
+      : activeOrder.reviews ?? 0;
+  const reviews = String(Number(rawReviews) || 0);
   const userOrderRating =
     typeof activeOrder.rating === 'number' && activeOrder.rating > 0
       ? activeOrder.rating
       : null;
   const orderReviewText =
     typeof activeOrder.review === 'string' ? activeOrder.review.trim() : '';
-  const distanceKm = String(activeOrder.distanceKm || activeOrder.distance || '1.4');
-  const durationMin = String(activeOrder.durationMin || activeOrder.eta || '15');
+  const distanceKm = activeOrder.distanceKm || activeOrder.distance ? String(activeOrder.distanceKm || activeOrder.distance) : '';
+  const durationMin = activeOrder.durationMin || activeOrder.eta ? String(activeOrder.durationMin || activeOrder.eta) : '';
 
   const address =
     safeString(activeOrder.address) ||
     safeString(activeOrder.location?.addressName) ||
     safeString(activeOrder.addressName) ||
     safeString(activeOrder.location) ||
-    t('lamarDesign.provider1Location');
+    t('defaultAddress');
 
-  const rawBudgetMin = Number(activeOrder.budgetMin || activeOrder.budget?.min || 100);
-  const rawBudgetMax = Number(activeOrder.budgetMax || activeOrder.budget?.max || 250);
-  const price = safeString(activeOrder.price) || `${rawBudgetMin} - ${rawBudgetMax}`;
+  const rawBudgetMin = Number(activeOrder.budgetMin || activeOrder.budget?.min || 0);
+  const rawBudgetMax = Number(activeOrder.budgetMax || activeOrder.budget?.max || 0);
+  const price =
+    safeString(activeOrder.price) ||
+    (rawBudgetMin > 0 || rawBudgetMax > 0 ? `${rawBudgetMin} - ${rawBudgetMax}` : '0');
   const problemNotes =
     safeString(activeOrder.notes) ||
     safeString(activeOrder.description) ||
-    t('orderDetails.defaultNotes');
+    '';
 
   const rawPhotos = activeOrder.photos || activeOrder.images || activeOrder.image || [];
   const rawList = Array.isArray(rawPhotos) ? rawPhotos : (rawPhotos ? [rawPhotos] : []);
@@ -421,15 +410,20 @@ export const OrderDetailsModal = ({
   // Play/Pause REAL voice note recorded by the order creator
   const handleToggleRealVoicePlay = () => {
     if (isPlayingRealVoice) {
-      audioService.pause();
+      if (isPlayableAudioUri(audioUri)) {
+        audioService.pause();
+      } else {
+        stopSpeaking();
+      }
       setIsPlayingRealVoice(false);
     } else {
-      if (isPlayingTts) {
+      if (isPlayingTts || isPlayingExtractedTts) {
         stopSpeaking();
         setIsPlayingTts(false);
+        setIsPlayingExtractedTts(false);
       }
       setIsPlayingRealVoice(true);
-      if (audioUri && (audioUri.startsWith('data:audio') || audioUri.startsWith('http') || audioUri.startsWith('blob:'))) {
+      if (isPlayableAudioUri(audioUri)) {
         audioService.play(audioUri, {
           fallbackDuration: voiceDurationSec,
           onProgress: (current, duration) => {
@@ -559,30 +553,44 @@ export const OrderDetailsModal = ({
 
               <View style={[styles.specialistRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                 <View style={styles.specialistAvatarWrap}>
-                  <Image
-                    source={{ uri: helperAvatar }}
-                    style={styles.specialistAvatarImg}
-                  />
+                  {helperAvatar ? (
+                    <Image
+                      source={{ uri: helperAvatar }}
+                      style={styles.specialistAvatarImg}
+                    />
+                  ) : (
+                    <View style={[styles.specialistAvatarImg, styles.specialistAvatarFallback]}>
+                      <Text style={styles.specialistAvatarInitial}>
+                        {helperName.trim().charAt(0).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
                   <View style={styles.specialistOnlineDot} />
                 </View>
 
                 <View style={[styles.specialistInfoCol, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
-                  <View style={[styles.ratingBadgeRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                    <Star
-                      size={13}
-                      color={colors.status.rating}
-                      fill={colors.status.rating}
-                    />
-                    <Text style={styles.ratingValText}>{rating}</Text>
-                    <Text style={styles.reviewsCountText}>
-                      ({reviews} {t('orderDetails.reviewsCount')})
-                    </Text>
-                  </View>
+                  {rating ? (
+                    <View style={[styles.ratingBadgeRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      <Star
+                        size={13}
+                        color={colors.status.rating}
+                        fill={colors.status.rating}
+                      />
+                      <Text style={styles.ratingValText}>{rating}</Text>
+                      {Number(reviews) > 0 ? (
+                        <Text style={styles.reviewsCountText}>
+                          ({reviews} {t('orderDetails.reviewsCount')})
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
 
                   <Text style={styles.specialistNameText}>{helperName}</Text>
-                  <Text style={styles.specialistCatText}>
-                    {helperCategory}
-                  </Text>
+                  {helperCategory ? (
+                    <Text style={styles.specialistCatText}>
+                      {helperCategory}
+                    </Text>
+                  ) : null}
 
                   <View style={[styles.verifiedRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
                     <ShieldCheck
@@ -602,10 +610,14 @@ export const OrderDetailsModal = ({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('orderDetails.callTech')}
-                  onPress={() => Linking.openURL(`tel:${contactPhone}`).catch(() => {})}
+                  disabled={!contactPhone}
+                  onPress={() => {
+                    if (contactPhone) Linking.openURL(`tel:${contactPhone}`).catch(() => {});
+                  }}
                   style={({ pressed }) => [
                     styles.techActionBtn,
                     styles.callActionBtn,
+                    !contactPhone && { opacity: 0.45 },
                     pressed && styles.techActionBtnPressed,
                   ]}
                 >
@@ -1512,6 +1524,18 @@ const createStyles = (colors) => StyleSheet.create({
     height: techAvatarDim,
     borderRadius: radius.full,
     backgroundColor: colors.border,
+  },
+  specialistAvatarFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primaryBg,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+  },
+  specialistAvatarInitial: {
+    ...typography.h4,
+    color: colors.primary,
+    fontWeight: '800',
   },
   specialistOnlineDot: {
     position: 'absolute',
