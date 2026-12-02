@@ -54,8 +54,15 @@ export const requestService = {
   },
 
   // Rate a completed request & executor
-  async rateRequest(id, { rating, review, tip = 0 } = {}) {
-    const res = await api.post(`/requests/${id}/rate`, { rating, review, tip });
+  async rateRequest(id, { rating, review, comment, tip = 0, reviewerId = '', reviewerName = '' } = {}) {
+    const res = await api.post(`/requests/${id}/rate`, {
+      rating,
+      review: review ?? comment ?? '',
+      comment: comment ?? review ?? '',
+      tip,
+      reviewerId,
+      reviewerName,
+    });
     return res.data;
   },
 };

@@ -277,7 +277,7 @@ export const LiveToastBanner = ({ navigationRef }) => {
               String(currentUid) === recId ||
               String(currentUid) === recRef)) ||
           (curPhone && (curPhone === execPhone || curPhone === recId)) ||
-          (!currentUid && (execId === 'exec-1' || recId === 'global'));
+          (!currentUid && recId === 'global');
 
         const acceptKey = String(notif.data?.offerId || notif.relatedOffer || reqId);
         const createdTs = notif.createdAt ? new Date(notif.createdAt).getTime() : Date.now();

@@ -18,7 +18,8 @@ export const offerService = {
   },
 
   // Fetch bids submitted by an executor (for "myOffers" tab)
-  async getMyOffers(executorId = 'exec-1', executorPhone = '') {
+  async getMyOffers(executorId = '', executorPhone = '') {
+    if (!executorId && !executorPhone) return [];
     const params = {};
     if (executorId) params.executorId = executorId;
     if (executorPhone) params.executorPhone = executorPhone;
