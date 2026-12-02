@@ -90,7 +90,9 @@ export const RadarOffersScreen = ({ navigation }) => {
         const curPhone = user?.phone ? String(user.phone) : '';
         const [reqRes, myOffersRes] = await Promise.allSettled([
           requestService.getRequests(),
-          offerService.getMyOffers(curUid || 'exec-1', curPhone),
+          curUid || curPhone
+            ? offerService.getMyOffers(curUid, curPhone)
+            : Promise.resolve([]),
         ]);
 
         const myBidMap = new Map();
@@ -239,13 +241,13 @@ export const RadarOffersScreen = ({ navigation }) => {
       requesterId: extractRequesterId(req),
       requesterPhone: extractRequesterPhone(req),
       isOwnRequest: Boolean(req.isOwnRequest),
-      rating: '5.0',
-      price: `${req.budget?.min || 100} - ${req.budget?.max || 250}`,
-      distanceKm: `${req.baseDistKm || 1.4}`,
-      durationMin: `${Math.max(4, Math.round((req.baseDistKm || 1.4) * 3.5))}`,
+      rating: req.rating || '',
+      price: `${req.budget?.min || 0} - ${req.budget?.max || 0}`,
+      distanceKm: req.baseDistKm ? `${req.baseDistKm}` : '',
+      durationMin: req.baseDistKm ? `${Math.max(4, Math.round(req.baseDistKm * 3.5))}` : '',
       address: req.addressName || req.location?.addressName || t('defaultAddress'),
-      securityPin: req.securityPin || '4821',
-      notes: req.description || t('orderDetails.defaultNotes'),
+      securityPin: req.securityPin || '',
+      notes: req.description || '',
       images: Array.isArray(req.images) && req.images.length > 0 ? req.images : (req.image ? [req.image] : []),
       voiceNote: req.voiceNote || null,
       voiceTranscription: req.voiceTranscription || '',

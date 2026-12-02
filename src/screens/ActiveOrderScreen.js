@@ -119,7 +119,7 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
   const { requireAuth, user } = useAuth();
   const serviceName = route?.params?.serviceName || t('appName');
   const archetype = route?.params?.archetype || 'specialist';
-  const requestId = route?.params?.requestId || 'req-1';
+  const requestId = route?.params?.requestId || '';
   const paramPeerId = route?.params?.peerId || null;
   const paramPeerName = route?.params?.peerName || null;
   const paramPeerAvatar = route?.params?.peerAvatar || null;
@@ -129,6 +129,12 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
   const paramPeerSpecialty = route?.params?.peerSpecialty || null;
   const focusChat = Boolean(route?.params?.focusChat);
   const fromToastAt = route?.params?.fromToastAt || 0;
+  const paramPeerRequestIds = Array.isArray(route?.params?.peerRequestIds)
+    ? route.params.peerRequestIds
+    : null;
+  const unifiedRequestIdsRef = useRef(
+    Array.from(new Set([requestId, ...(paramPeerRequestIds || [])].filter(Boolean).map(String)))
+  );
 
   const [orderDetails, setOrderDetails] = useState(null);
   const [isChatOnlyMode, setIsChatOnlyMode] = useState(focusChat);
@@ -169,6 +175,7 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
   const chatScrollRef = useRef(null);
   const lastSeenMsgIdRef = useRef(null);
   const hasHydratedChatRef = useRef(false);
+  const recentlySentMsgsRef = useRef(new Map());
   const livePopupTimerRef = useRef(null);
   const livePopupSlide = useRef(new Animated.Value(-24)).current;
   const livePopupOpacity = useRef(new Animated.Value(0)).current;
@@ -262,21 +269,69 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
   const loadChatRef = useRef(null);
 
   // Real-time In-App Chat Polling (every 1500ms, live update without refresh)
+  // Load and sync unified chat messages for this peer across all shared request threads
   useEffect(() => {
     let isMounted = true;
     hasHydratedChatRef.current = false;
     lastSeenMsgIdRef.current = null;
+    unifiedRequestIdsRef.current = Array.from(
+      new Set([requestId, ...(paramPeerRequestIds || [])].filter(Boolean).map(String))
+    );
+
+    const resolveEffectivePeerId = () => {
+      const uid = user?._id || user?.id ? String(user._id || user.id) : '';
+      if (paramPeerId && paramPeerId !== uid) return String(paramPeerId);
+      const execId = orderDetails?.assignedExecutor?._id || orderDetails?.assignedExecutorId;
+      const reqOwnerId = orderDetails?.requester?._id || orderDetails?.requesterId;
+      if (user?.role === 'craftsman' && reqOwnerId && String(reqOwnerId) !== uid) {
+        return String(reqOwnerId);
+      }
+      if (execId && String(execId) !== uid) return String(execId);
+      return paramPeerId ? String(paramPeerId) : null;
+    };
+
+    async function discoverAllPeerThreads() {
+      const currentUid = user?._id || user?.id;
+      const effectivePeerId = resolveEffectivePeerId();
+      if (!currentUid && !user?.phone) return;
+      try {
+        const inbox = await messageService.getConversations({
+          userId: currentUid,
+          phone: user?.phone,
+        });
+        if (!isMounted || !Array.isArray(inbox)) return;
+        const matched = inbox.find((c) => {
+          if (effectivePeerId && c.peerId && String(c.peerId) === String(effectivePeerId)) return true;
+          if (paramPeerPhone && c.peerPhone && String(c.peerPhone).slice(-10) === String(paramPeerPhone).slice(-10)) return true;
+          if (Array.isArray(c.relatedRequestIds) && c.relatedRequestIds.includes(String(requestId))) return true;
+          return String(c.requestId) === String(requestId);
+        });
+        if (matched && Array.isArray(matched.relatedRequestIds)) {
+          unifiedRequestIdsRef.current = Array.from(
+            new Set([requestId, ...unifiedRequestIdsRef.current, ...matched.relatedRequestIds].filter(Boolean).map(String))
+          );
+        }
+      } catch (_) {}
+    }
 
     async function loadChatMessages() {
       if (!requestId) return;
       try {
         const currentUid = user?._id || user?.id;
-        const data = await messageService.getMessages(requestId, currentUid);
+        const effectivePeerId = resolveEffectivePeerId();
+        const data = await messageService.getUnifiedMessages({
+          requestId,
+          requestIds: unifiedRequestIdsRef.current,
+          peerId: effectivePeerId,
+          userId: currentUid,
+        });
         if (currentUid) {
-          messageService.markAsRead(requestId, currentUid).catch(() => {});
+          messageService
+            .markAsRead(requestId, currentUid, unifiedRequestIdsRef.current)
+            .catch(() => {});
         }
         if (isMounted && Array.isArray(data) && data.length === 0) {
-          setMessages([]);
+          setMessages((prev) => prev.filter((p) => String(p.id).startsWith('temp-')));
         } else if (isMounted && Array.isArray(data) && data.length > 0) {
           const formatted = data.map((m) => {
             const isMine = currentUid
@@ -289,7 +344,7 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
                 m.senderName ||
                 (isMine
                   ? t('chat.youLabel')
-                  : paramPeerName || t('chat.helperNameMock')),
+                  : paramPeerName || t('chat.helperRoleLabel')),
               senderAvatar: m.senderAvatar || '',
               text: m.text,
               createdAt: m.createdAt || new Date().toISOString(),
@@ -313,14 +368,44 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
           hasHydratedChatRef.current = true;
 
           setMessages((prev) => {
+            const nowMs = Date.now();
+            // Prune stale entries > 15s from recent sent guard
+            recentlySentMsgsRef.current.forEach((entry, key) => {
+              if (nowMs - entry.sentAt > 15000) {
+                recentlySentMsgsRef.current.delete(key);
+              }
+            });
+
+            const formattedIds = new Set(formatted.map((m) => m.id));
+            const preservedRecent = [];
+            recentlySentMsgsRef.current.forEach((entry, key) => {
+              if (!formattedIds.has(key)) {
+                preservedRecent.push(entry.msg);
+              } else {
+                recentlySentMsgsRef.current.delete(key);
+              }
+            });
+
+            // Preserve any unconfirmed optimistic temp messages so fast polling never drops them mid-flight
+            const pendingTemps = prev.filter((p) => {
+              if (!String(p.id).startsWith('temp-')) return false;
+              const pTime = new Date(p.createdAt || 0).getTime();
+              return !formatted.some(
+                (srv) =>
+                  srv.sender === p.sender &&
+                  String(srv.text || '').trim() === String(p.text || '').trim() &&
+                  Math.abs(new Date(srv.createdAt || 0).getTime() - pTime) < 30000
+              );
+            });
+            const mergedList = [...formatted, ...preservedRecent, ...pendingTemps];
             const changed =
-              formatted.length !== prev.length ||
-              formatted.some((item, idx) => prev[idx]?.id !== item.id);
+              mergedList.length !== prev.length ||
+              mergedList.some((item, idx) => prev[idx]?.id !== item.id);
             if (changed) {
               if (latest && latest.sender === 'helper') {
                 setIsTyping(false);
               }
-              return formatted;
+              return mergedList;
             }
             return prev;
           });
@@ -329,14 +414,41 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
     }
 
     loadChatRef.current = loadChatMessages;
+    discoverAllPeerThreads().then(() => {
+      if (isMounted) loadChatMessages();
+    });
     loadChatMessages();
+
+    const unsubMsg = subscribeRealtimeEvents((evt) => {
+      if (!isMounted || !evt) return;
+      const kind = evt.data?.kind || evt.type;
+      if (kind === 'NEW_MESSAGE') {
+        loadChatMessages();
+      }
+    });
+
     const interval = setInterval(loadChatMessages, 1500);
     return () => {
       isMounted = false;
+      unsubMsg();
       clearInterval(interval);
       if (livePopupTimerRef.current) clearTimeout(livePopupTimerRef.current);
     };
-  }, [requestId, user?._id, user?.id, paramPeerName, showInlineLivePopup, t]);
+  }, [
+    requestId,
+    paramPeerId,
+    paramPeerPhone,
+    paramPeerName,
+    paramPeerRequestIds,
+    orderDetails?.assignedExecutorId,
+    orderDetails?.requesterId,
+    user?._id,
+    user?.id,
+    user?.phone,
+    user?.role,
+    showInlineLivePopup,
+    t,
+  ]);
 
   // Auto-scroll straight to Chat Container when opened from MessagesScreen or a Live Message Popup
   useEffect(() => {
@@ -383,30 +495,43 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
     setTimeout(() => chatScrollRef.current?.scrollToEnd({ animated: true }), 60);
 
     try {
-      const currentUid = user?._id || user?.id || 'user-client';
+      const currentUid = user?._id || user?.id || user?.phone || '';
       const isExecutorUser = user?.role === 'craftsman';
       const resolvedRecipientId =
         paramPeerId ||
         (isExecutorUser
-          ? orderDetails?.requester?._id || orderDetails?.requesterId || 'user-client'
-          : orderDetails?.assignedExecutor?._id || orderDetails?.assignedExecutorId || 'exec-assigned');
+          ? orderDetails?.requester?._id || orderDetails?.requesterId || ''
+          : orderDetails?.assignedExecutor?._id || orderDetails?.assignedExecutorId || '');
       const resolvedRecipientName =
         paramPeerName ||
         (isExecutorUser
           ? orderDetails?.requester?.name || orderDetails?.requesterName || t('chat.userRoleLabel')
-          : orderDetails?.assignedExecutor?.name || orderDetails?.assignedExecutorName || t('chat.helperNameMock'));
+          : orderDetails?.assignedExecutor?.name || orderDetails?.assignedExecutorName || t('chat.helperRoleLabel'));
 
-      await messageService.sendMessage({
+      const savedMsg = await messageService.sendMessage({
         requestId,
         senderId: currentUid,
         senderName: user?.name || t('chat.userRoleLabel'),
+        senderAvatar: user?.avatar || '',
         senderRole: isExecutorUser ? 'executor' : 'requester',
         recipientId: resolvedRecipientId,
         recipientName: resolvedRecipientName,
         text: trimmed,
       });
 
-      // Immediately sync after simulated helper response arrives
+      if (savedMsg && (savedMsg._id || savedMsg.id)) {
+        const realId = String(savedMsg._id || savedMsg.id);
+        const confirmedMsg = { ...newMsg, id: realId };
+        recentlySentMsgsRef.current.set(realId, { msg: confirmedMsg, sentAt: Date.now() });
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempId ? confirmedMsg : m))
+        );
+      }
+
+      // Sync promptly after send and after simulated reply window
+      setTimeout(() => {
+        if (loadChatRef.current) loadChatRef.current();
+      }, 300);
       setTimeout(() => {
         if (loadChatRef.current) loadChatRef.current();
       }, 1350);
@@ -417,8 +542,11 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
       }, 5000);
     } catch (err) {
       setIsTyping(false);
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
       if (err.message && (err.message.includes('حجب') || err.message.includes('blocked'))) {
         setSecurityAlert(true);
+      } else if (!textToSend) {
+        setInputText((prev) => (prev ? prev : trimmed));
       }
     }
   };
@@ -591,12 +719,12 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
       orderDetails?.assignedExecutorName ||
       orderDetails?.acceptedOffer?.executorName ||
       latestIncoming?.senderName ||
-      t('chat.helperNameMock');
+      t('chat.helperRoleLabel');
     const specialty =
       paramPeerSpecialty ||
       execUser?.craftsmanProfile?.professionLabelAr ||
       (Array.isArray(execUser?.skills) && execUser.skills[0]) ||
-      t('chat.helperRoleMock');
+      t('chat.helperRoleLabel');
     const ratingVal =
       paramPeerRating ??
       execUser?.rating?.average ??
@@ -717,7 +845,7 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
                     { textAlign: isRTL ? 'right' : 'left' },
                   ]}
                 >
-                  {msg.senderName || counterpart.name || t('chat.helperNameMock')}
+                  {msg.senderName || counterpart.name || t('chat.helperRoleLabel')}
                 </Text>
               ) : null}
 
@@ -2033,7 +2161,7 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
         visible={completionModalVisible}
         requestId={requestId}
         orderTitle={orderDetails?.title || serviceName}
-        helperName={orderDetails?.assignedExecutor?.name || orderDetails?.acceptedOffer?.executorName || t('chat.helperNameMock')}
+        helperName={orderDetails?.assignedExecutor?.name || orderDetails?.acceptedOffer?.executorName || t('chat.helperRoleLabel')}
         onClose={async () => {
           try {
             await requestService.updateStatus(requestId, 'completed');
@@ -2060,7 +2188,7 @@ export const ActiveOrderScreen = ({ route, navigation }) => {
           invoiceId: `INV-2026-${String(requestId).slice(-4)}`,
           address: orderDetails?.addressName || orderDetails?.location?.addressName || t('defaultAddress'),
           date: new Date().toLocaleDateString('ar-EG'),
-          helperName: orderDetails?.assignedExecutor?.name || orderDetails?.acceptedOffer?.executorName || t('chat.helperNameMock'),
+          helperName: orderDetails?.assignedExecutor?.name || orderDetails?.acceptedOffer?.executorName || t('chat.helperRoleLabel'),
         }}
         onClose={() => {
           setInvoiceModalVisible(false);

@@ -215,6 +215,7 @@ export const MessagesScreen = ({ navigation }) => {
 
     const res = await messageService.archiveConversation({
       requestId: conv.requestId,
+      requestIds: conv.relatedRequestIds,
       peerId: conv.peerId,
       userId: uid,
       archived: nextArchived,
@@ -237,6 +238,7 @@ export const MessagesScreen = ({ navigation }) => {
         setConfirmModal(null);
         await messageService.deleteConversation({
           requestId: targetConv.requestId,
+          requestIds: targetConv.relatedRequestIds,
           peerId: targetConv.peerId,
           userId: uid,
         });
@@ -263,18 +265,19 @@ export const MessagesScreen = ({ navigation }) => {
     if (!conv || !conv.requestId) return;
     const uid = user?._id || user?.id;
 
-    // Optimistically clear unread badge
+    // Optimistically clear unread badge across all merged request threads for this person
     if (Number(conv.unreadCount) > 0) {
       setConversations((prev) =>
         prev.map((item) =>
           item.conversationId === conv.conversationId ? { ...item, unreadCount: 0 } : item
         )
       );
-      messageService.markAsRead(conv.requestId, uid).catch(() => {});
+      messageService.markAsRead(conv.requestId, uid, conv.relatedRequestIds).catch(() => {});
     }
 
     navigation.navigate('ActiveOrder', {
       requestId: conv.requestId,
+      peerRequestIds: conv.relatedRequestIds || [conv.requestId],
       serviceName: conv.requestTitle || conv.peerName || t('chatsInbox.screenTitle'),
       peerId: conv.peerId,
       peerName: conv.peerName,
@@ -519,7 +522,7 @@ export const MessagesScreen = ({ navigation }) => {
         ) : (
           filteredConversations.map((conv) => {
             const hasUnread = Number(conv.unreadCount) > 0;
-            const peerName = conv.peerName || t('chat.helperNameMock');
+            const peerName = conv.peerName || t('chat.helperRoleLabel');
             const initial = peerName.trim().charAt(0).toUpperCase() || 'K';
             const stamp = formatInboxTimestamp(conv.lastMessageAt, t, locale);
             const isCompleted = conv.requestStatus === 'completed';

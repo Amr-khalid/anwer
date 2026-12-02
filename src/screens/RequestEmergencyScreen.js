@@ -136,9 +136,15 @@ export const RequestEmergencyScreen = ({ route, navigation }) => {
               <Text style={styles.providerDirectTitle}>
                 {route.params.providerName}
               </Text>
-              <Text style={styles.providerDirectSub}>
-                {t('lamarDesign.verifiedTag')} · {t('lamarDesign.provider1Location')}
-              </Text>
+              {route?.params?.providerLocation ? (
+                <Text style={styles.providerDirectSub}>
+                  {t('lamarDesign.verifiedTag')} · {route.params.providerLocation}
+                </Text>
+              ) : (
+                <Text style={styles.providerDirectSub}>
+                  {t('lamarDesign.verifiedTag')}
+                </Text>
+              )}
             </View>
             <View style={styles.providerDirectBadge}>
               <Star

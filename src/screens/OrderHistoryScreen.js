@@ -179,16 +179,14 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
                 helperName:
                   execObj?.name ||
                   o.executorName ||
-                  t('lamarDesign.provider1Name'),
+                  t('chat.helperRoleLabel'),
                 executorAvatar: execObj?.avatar || o.executorAvatar || '',
                 executorPhone: execObj?.phone || o.executorPhone || '',
                 helperRole:
                   execObj?.specialty ||
                   o.executorRole ||
-                  t('chat.helperRoleMock'),
-                rating: String(
-                  execObj?.rating?.average || o.executorRating || '5.0'
-                ),
+                  t('chat.helperRoleLabel'),
+                rating: execObj?.rating?.average || o.executorRating ? String(execObj?.rating?.average || o.executorRating) : '',
                 completedTasksCount: Number(execObj?.completedTasksCount) || 0,
                 travelMode: o.travelMode || 'driving',
                 price: Number(o.price) || 150,
@@ -218,7 +216,7 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
             const execName =
               r.assignedExecutor?.name ||
               r.assignedExecutorName ||
-              (r.assignedExecutorId ? t('chat.helperNameMock') : '');
+              (r.assignedExecutorId ? t('chat.helperRoleLabel') : '');
             const execPhone =
               r.assignedExecutor?.phone || r.assignedExecutorPhone || '';
             const execAvatar =
@@ -253,7 +251,7 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
               images: Array.isArray(r.images) ? r.images : [],
               voiceNote: r.voiceNote || null,
               voiceTranscription: r.voiceTranscription || '',
-              securityPin: r.securityPin || '4821',
+              securityPin: r.securityPin || '',
               rating: r.rating || null,
               review: r.review || '',
               isRated: Boolean(r.isRated || r.rating),
@@ -305,7 +303,7 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
             requesterName: c.requesterName || user?.name || '',
             requesterPhone: c.requesterPhone || user?.phone || '',
             requesterAvatar: c.requesterAvatar || user?.avatar || '',
-            helperName: c.assignedHelper?.name || t('chat.helperNameMock'),
+            helperName: c.assignedHelper?.name || t('chat.helperRoleLabel'),
             helperPhone: c.assignedHelper?.phone || '',
             price: String(c.assignedHelper?.price || c.budgetMin || '150'),
             budgetMin: c.budgetMin,
@@ -322,10 +320,12 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
           }));
 
           try {
-            const myBids = await offerService.getMyOffers(
-              user?._id || user?.id || 'exec-1',
-              user?.phone || ''
-            );
+            const uid = user?._id || user?.id || '';
+            const uphone = user?.phone || '';
+            const myBids =
+              uid || uphone
+                ? await offerService.getMyOffers(uid, uphone)
+                : [];
             let completedFromOffers = [];
             if (Array.isArray(myBids)) {
               const mappedBids = myBids.map((b) => {
@@ -355,7 +355,7 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
                     rObj?.assignedExecutorName ||
                     b.executorName ||
                     user?.name ||
-                    t('chat.helperNameMock'),
+                    t('chat.helperRoleLabel'),
                   helperPhone:
                     rObj?.assignedExecutorPhone || b.executorPhone || user?.phone || '',
                   address:
@@ -364,12 +364,12 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
                     t('defaultAddress'),
                   lat,
                   lng,
-                  budgetMin: rObj?.budget?.min || Number(b.price) || 120,
-                  budgetMax: rObj?.budget?.max || Number(b.price) || 250,
+                  budgetMin: rObj?.budget?.min || Number(b.price) || 0,
+                  budgetMax: rObj?.budget?.max || Number(b.price) || 0,
                   images: Array.isArray(rObj?.images) ? rObj.images : [],
                   voiceNote: rObj?.voiceNote || null,
                   voiceTranscription: rObj?.voiceTranscription || '',
-                  securityPin: rObj?.securityPin || '4821',
+                  securityPin: rObj?.securityPin || '',
                   offeredPrice: String(rObj?.finalPrice || b.price || 150),
                   requestStatus: reqStatus,
                   status: b.status || 'pending',
@@ -728,7 +728,7 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
           ...req,
           status: 'completed',
           price: String(req.assignedHelper?.price || req.budgetMin || '150'),
-          helperName: req.assignedHelper?.name || t('chat.helperNameMock'),
+          helperName: req.assignedHelper?.name || t('chat.helperRoleLabel'),
         });
         setRatingModalVisible(true);
       }
@@ -783,7 +783,10 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
       await requestService.rateRequest(orderId, {
         rating: score,
         review: comment,
+        comment,
         tip,
+        reviewerId: user?._id || user?.id || '',
+        reviewerName: user?.name || '',
       });
       setCompletedLedger((prev) =>
         prev.map((item) =>
@@ -1396,11 +1399,13 @@ export const OrderHistoryScreen = ({ navigation, route }) => {
                             </View>
                           </View>
 
-                          <View style={styles.pinBadgeBox}>
-                            <Text style={styles.pinBadgeText}>
-                              {t('dashboard.securityPinLabel')}: {req.securityPin || '4821'}
-                            </Text>
-                          </View>
+                          {req.securityPin ? (
+                            <View style={styles.pinBadgeBox}>
+                              <Text style={styles.pinBadgeText}>
+                                {t('dashboard.securityPinLabel')}: {req.securityPin}
+                              </Text>
+                            </View>
+                          ) : null}
                         </View>
 
                         <View
