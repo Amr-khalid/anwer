@@ -1,14 +1,35 @@
 // Base API Client Configuration
 // Connects React Native Mobile UI with Khadamat Backend API
 
-const getBaseUrl = () => {
-  if (typeof window !== 'undefined' && window.location?.hostname) {
-    return `http://${window.location.hostname}:5000/api`;
+import { Platform } from 'react-native';
+
+const PRODUCTION_API_ORIGIN = "http://localhost:5000" ||'https://anwer-psi.vercel.app';
+
+const getApiOrigin = () => {
+  const envUrl =
+    typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_API_URL
+      ? String(process.env.EXPO_PUBLIC_API_URL).trim().replace(/\/+$/, '')
+      : '';
+  if (envUrl) return envUrl;
+
+  // On Native (Android/iOS APK), always use the deployed Vercel backend
+  if (Platform.OS !== 'web') {
+    return PRODUCTION_API_ORIGIN;
   }
-  return 'http://localhost:5000/api';
+
+  // On Web local dev (localhost), preserve local :5000 backend for fast iteration
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return `http://${host}:5000`;
+    }
+  }
+
+  return PRODUCTION_API_ORIGIN;
 };
 
-const BASE_URL = getBaseUrl();
+export const API_ORIGIN = getApiOrigin();
+const BASE_URL = `${API_ORIGIN}/api`;
 const DEFAULT_TIMEOUT_MS = 12000;
 
 class ApiClient {
