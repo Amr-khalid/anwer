@@ -1,6 +1,6 @@
 // Auth Dropdown Sheet - Executive Top Slide-Down Authentication Modal
 // Governed by AGENTS.md & GEMINI.md - Zero Hardcoded Strings, Zero Raw Colors, Zero Emojis
-// Slide-down from top with blurred backdrop, Login/Register tabs, Demo bypass, and bottom collapse arrow
+// Slide-down from top with blurred backdrop, Login/Register tabs, and bottom collapse arrow
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
@@ -34,7 +34,6 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
-  Zap,
   CheckCircle2,
   ShieldCheck,
   Wrench,
@@ -140,7 +139,7 @@ export const AuthDropdownSheet = () => {
       };
       input.click();
     } else {
-      setter('https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&w=600&q=80');
+      setter('');
     }
   }, []);
 
@@ -226,8 +225,8 @@ export const AuthDropdownSheet = () => {
         setErrorMessage(t('auth.professionPlaceholder'));
         return;
       }
-      if (!idCardFront || !idCardBack) {
-        // Warning: craftsman must provide ID cards
+      if (Platform.OS === 'web' && (!idCardFront || !idCardBack)) {
+        // Warning: craftsman must provide ID cards when web file picker is available
         setErrorMessage(t('auth.documentsSectionDesc'));
         return;
       }
@@ -250,7 +249,7 @@ export const AuthDropdownSheet = () => {
       profession: selectedProfession,
       professionLabelAr: profLabel,
       experienceYears: Number(experienceYears) || 1,
-      workZones: [workZone.trim() || 'كفر الشيخ'],
+      workZones: workZone.trim() ? [workZone.trim()] : [],
       bio: bio.trim(),
       certificateImage: certificateImg,
     });
@@ -306,20 +305,6 @@ export const AuthDropdownSheet = () => {
       setRegStage((prev) => prev - 1);
     }
   }, [regStage]);
-
-  // Demo Login Quick Access (1-tap bypass for instant verification)
-  const handleDemoLogin = async () => {
-    setErrorMessage('');
-    setIsSubmitting(true);
-    // Demo admin bypass accepted by authRoutes.js
-    const result = await login('admin@munafizeen.com', 'admin123');
-    setIsSubmitting(false);
-
-    if (!result?.success) {
-      // Fallback demo
-      await login('01000000001', 'password123');
-    }
-  };
 
   if (!isAuthModalVisible) return null;
 
@@ -1194,32 +1179,6 @@ export const AuthDropdownSheet = () => {
                   </View>
                 )
               )}
-
-              {/* Quick Demo Access Bypass Button */}
-              <View style={styles.demoSection}>
-                <View style={styles.dividerWrap}>
-                  <View style={styles.dividerLine} />
-                  <Text style={styles.dividerText}>{t('auth.orDivider')}</Text>
-                  <View style={styles.dividerLine} />
-                </View>
-
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.demoBtn,
-                    pressed && styles.demoBtnPressed,
-                  ]}
-                  onPress={handleDemoLogin}
-                  disabled={isSubmitting}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('auth.demoLoginBtn')}
-                >
-                  <Zap size={18} color={colors.primary} strokeWidth={2.4} />
-                  <View style={styles.demoBtnTextWrap}>
-                    <Text style={styles.demoBtnText}>{t('auth.demoLoginBtn')}</Text>
-                    <Text style={styles.demoHintText}>{t('auth.demoHint')}</Text>
-                  </View>
-                </Pressable>
-              </View>
             </ScrollView>
 
             {/* Bottom Collapse Arrow Button ("فيسهم يخفيها من تحت") */}
@@ -1448,53 +1407,6 @@ const createStyles = (colors) => StyleSheet.create({
     ...typography.button,
     color: colors.textInverse,
     fontWeight: '700',
-  },
-  demoSection: {
-    marginTop: spacing.md,
-    gap: spacing.sm,
-  },
-  dividerWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: colors.border,
-  },
-  dividerText: {
-    ...typography.caption,
-    color: colors.textMuted,
-    fontWeight: '600',
-  },
-  demoBtn: {
-    minHeight: spacing.minTouchTarget,
-    backgroundColor: colors.primaryBg,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-    borderRadius: radius.lg,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    gap: spacing.md,
-  },
-  demoBtnPressed: {
-    backgroundColor: colors.surfaceSecondary,
-    transform: [{ scale: 0.99 }],
-  },
-  demoBtnTextWrap: {
-    flex: 1,
-  },
-  demoBtnText: {
-    ...typography.button,
-    color: colors.primary,
-    fontWeight: '700',
-  },
-  demoHintText: {
-    ...typography.caption,
-    color: colors.textSecondary,
-    fontSize: 11,
   },
   // Bottom collapse handle button ("فيسهم يخفيها من تحت")
   collapseHandleBar: {
