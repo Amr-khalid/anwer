@@ -9,7 +9,7 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0F172A"
+      "backgroundColor": "#FFFFFF"
     },
     "ios": {
       "supportsTablet": false,
@@ -18,9 +18,18 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0F172A"
+        "backgroundColor": "#FFFFFF"
       },
-      "package": "com.khadamat.app"
+      "package": "com.khadamat.app",
+      "permissions": [
+        "INTERNET",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "RECORD_AUDIO"
+      ]
+    },
+    "extra": {
+      "apiUrl": "https://anwer-psi.vercel.app"
     },
     "plugins": [
       [
@@ -28,8 +37,9 @@
         {
           "locationAlwaysAndWhenInUsePermission": "Allow Khadamat to use your location to connect you with nearby verified helpers."
         }
-      ]
+      ],
+      "expo-audio",
+      "expo-asset"
     ]
   }
 }
-
