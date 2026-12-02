@@ -15,8 +15,10 @@ import {
   ActivityIndicator,
   Image,
   Platform,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { useTheme } from '../context/ThemeContext';
 import { colors as defaultColors } from '../theme/colors';
 import { spacing, radius } from '../theme/spacing';
@@ -32,6 +34,9 @@ import { AdminApprovalModal } from '../components/common/AdminApprovalModal';
 import { CreateRequestModal } from '../components/common/CreateRequestModal';
 import { NavigationMenuModal } from '../components/common/NavigationMenuModal';
 import { authService } from '../services/authService';
+import { requestService } from '../services/requestService';
+import { offerService } from '../services/offerService';
+import { subscribeRealtimeEvents } from '../components/common/LiveToastBanner';
 import { compressImage } from '../utils/mediaUtils';
 import {
   User,
@@ -73,8 +78,9 @@ const AVATAR_DIM = 52;
 const MODAL_CLOSE_DIM = 44;
 
 export const UserProfileScreen = ({ navigation }) => {
+  const isFocused = useIsFocused();
   const { t, isRTL, locale, setLocale } = useLocalization();
-  const { user, isAuthenticated, logout, showAuthModal, requireAuth, updateUser } = useAuth();
+  const { user, token, isAuthenticated, logout, showAuthModal, requireAuth, updateUser } = useAuth();
   const { colors: themeColors, isDark, toggleTheme, setThemeMode } = useTheme();
   const {
     showMyRequestsOnMap,
@@ -87,6 +93,8 @@ export const UserProfileScreen = ({ navigation }) => {
 
   // Live Backend State
   const [userProfile, setUserProfile] = useState(null);
+  const [userReviews, setUserReviews] = useState([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [providerModeEnabled, setProviderModeEnabled] = useState(false);
 
@@ -130,55 +138,194 @@ export const UserProfileScreen = ({ navigation }) => {
     (user?.role === 'craftsman' || userProfile?.role === 'craftsman') &&
     (user?.accountStatus === 'pending_approval' || userProfile?.accountStatus === 'pending_approval');
 
-  // Fetch Live Profile from Backend
-  const fetchLiveProfile = useCallback(async () => {
+  // Fetch Live Profile + Real Aggregated Ratings & Review Descriptions
+  const fetchLiveProfile = useCallback(async (isPull = false) => {
+    const curUid = String(user?._id || user?.id || '').trim();
+    const curPhone = String(user?.phone || '').trim();
+    if (!token && !curUid && !curPhone) {
+      setUserProfile(null);
+      setUserReviews([]);
+      return;
+    }
+
     try {
-      setLoading(true);
-      const data = await authService.getProfile();
-      if (data) {
-        setUserProfile(data);
-        setEditName(data.name || '');
-        setEditPhone(data.phone || '');
-        setEditBio(data.bio || data.craftsmanProfile?.bio || '');
-        if (data.avatar) setEditAvatar(data.avatar);
-        if (data.isProviderMode !== undefined) {
-          setProviderModeEnabled(Boolean(data.isProviderMode));
+      if (isPull) setRefreshing(true);
+      else setLoading(true);
+
+      const [profileRes, completedReqRes, myOffersRes] = await Promise.allSettled([
+        token || curUid ? authService.getProfile() : Promise.resolve(null),
+        requestService.getRequests({ status: 'completed' }),
+        curUid || curPhone ? offerService.getMyOffers(curUid, curPhone) : Promise.resolve([]),
+      ]);
+
+      const data = profileRes.status === 'fulfilled' ? profileRes.value : null;
+      const effUid = String(data?._id || data?.id || curUid || '').trim();
+      const effPhone = String(data?.phone || curPhone || '').trim();
+
+      const reviewsMap = new Map();
+      const pushReview = (item) => {
+        if (!item) return;
+        const score = Number(item.rating || item.score || 0);
+        if (score < 1) return;
+        const key = item.requestId
+          ? String(item.requestId)
+          : String(item._id || `${score}-${item.createdAt || ''}`);
+        const prev = reviewsMap.get(key);
+        const comment = String(item.comment || item.review || prev?.comment || '').trim();
+        reviewsMap.set(key, {
+          requestId: key,
+          requestTitle: item.requestTitle || item.title || prev?.requestTitle || '',
+          reviewerId: item.reviewerId || prev?.reviewerId || '',
+          reviewerName: item.reviewerName || prev?.reviewerName || '',
+          rating: score,
+          comment,
+          createdAt: item.createdAt || item.ratedAt || prev?.createdAt || new Date().toISOString(),
+        });
+      };
+
+      if (Array.isArray(data?.reviews)) {
+        data.reviews.forEach(pushReview);
+      } else if (Array.isArray(user?.reviews)) {
+        user.reviews.forEach(pushReview);
+      }
+
+      let completedJobsCount = Number(data?.completedTasksCount ?? user?.completedTasksCount ?? 0);
+      const isMyAssignedRequest = (reqObj) => {
+        if (!reqObj) return false;
+        const exId = String(reqObj.assignedExecutor?._id || reqObj.assignedExecutor || reqObj.assignedExecutorId || '');
+        const exPhone = String(reqObj.assignedExecutor?.phone || reqObj.assignedExecutorPhone || '');
+        return (effUid && exId === effUid) || (effPhone && exPhone === effPhone);
+      };
+
+      if (completedReqRes.status === 'fulfilled' && Array.isArray(completedReqRes.value)) {
+        let matchedCompleted = 0;
+        completedReqRes.value.forEach((reqItem) => {
+          if (!isMyAssignedRequest(reqItem)) return;
+          matchedCompleted += 1;
+          const score = Number(reqItem.rating || reqItem.executorRating?.score || 0);
+          if (reqItem.isRated || score >= 1) {
+            pushReview({
+              requestId: String(reqItem._id || reqItem.id),
+              requestTitle: reqItem.title || '',
+              reviewerId: String(reqItem.requesterId || reqItem.requester?._id || reqItem.requester || ''),
+              reviewerName: reqItem.requesterName || reqItem.requester?.name || '',
+              rating: score,
+              comment: reqItem.review || reqItem.executorRating?.comment || '',
+              createdAt: reqItem.ratedAt || reqItem.executorRating?.createdAt || reqItem.createdAt,
+            });
+          }
+        });
+        completedJobsCount = Math.max(completedJobsCount, matchedCompleted);
+      }
+
+      if (myOffersRes.status === 'fulfilled' && Array.isArray(myOffersRes.value)) {
+        myOffersRes.value.forEach((off) => {
+          if (off.status !== 'accepted' || !off.request || typeof off.request !== 'object') return;
+          const reqObj = off.request;
+          const score = Number(reqObj.rating || reqObj.executorRating?.score || 0);
+          if (reqObj.isRated || score >= 1) {
+            pushReview({
+              requestId: String(reqObj._id || reqObj.id || off.requestId),
+              requestTitle: reqObj.title || off.requestTitle || '',
+              reviewerId: String(reqObj.requesterId || reqObj.requester?._id || reqObj.requester || ''),
+              reviewerName: reqObj.requesterName || reqObj.requester?.name || '',
+              rating: score,
+              comment: reqObj.review || reqObj.executorRating?.comment || '',
+              createdAt: reqObj.ratedAt || reqObj.executorRating?.createdAt || reqObj.createdAt,
+            });
+          }
+        });
+      }
+
+      const mergedReviews = Array.from(reviewsMap.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      setUserReviews(mergedReviews);
+
+      const serverAvg = Number(data?.rating?.average || 0);
+      const serverCount = Number(data?.rating?.count || 0);
+      const computedCount = mergedReviews.length;
+      const computedAvg =
+        computedCount > 0
+          ? Number(
+              (
+                mergedReviews.reduce((acc, rv) => acc + (Number(rv.rating) || 0), 0) /
+                computedCount
+              ).toFixed(1)
+            )
+          : serverAvg;
+
+      const finalRating = {
+        average: computedCount > 0 ? computedAvg : serverAvg,
+        count: Math.max(computedCount, serverCount),
+      };
+
+      const nextProfile = data
+        ? {
+            ...data,
+            rating: finalRating,
+            reviews: mergedReviews,
+            completedTasksCount: completedJobsCount,
+          }
+        : user
+        ? {
+            ...user,
+            rating: finalRating,
+            reviews: mergedReviews,
+            completedTasksCount: completedJobsCount,
+          }
+        : null;
+
+      if (nextProfile) {
+        setUserProfile(nextProfile);
+        setEditName(nextProfile.name || '');
+        setEditPhone(nextProfile.phone || '');
+        setEditBio(nextProfile.bio || nextProfile.craftsmanProfile?.bio || '');
+        if (nextProfile.avatar) setEditAvatar(nextProfile.avatar);
+        if (nextProfile.isProviderMode !== undefined) {
+          setProviderModeEnabled(Boolean(nextProfile.isProviderMode));
+        }
+        if (updateUser) {
+          updateUser({
+            rating: finalRating,
+            reviews: mergedReviews,
+            completedTasksCount: completedJobsCount,
+          });
         }
       }
     } catch (err) {
       console.warn('Profile fetch error:', err);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, []);
+  }, [token, user?._id, user?.id, user?.phone]);
 
   useEffect(() => {
-    fetchLiveProfile();
-  }, [fetchLiveProfile]);
-
-  // Fetch Admin Stats if Super Admin
-  useEffect(() => {
-    if (isAdmin) {
-      authService
-        .adminGetStats()
-        .then((st) => {
-          if (st) setAdminStats(st);
-        })
-        .catch(() => {});
-    }
-  }, [isAdmin, adminModalVisible]);
+    if (!isFocused) return undefined;
+    fetchLiveProfile(false);
+    const unsub = subscribeRealtimeEvents((evt) => {
+      const kind = evt?.data?.kind || evt?.type;
+      if (kind === 'REQUEST_RATED' || kind === 'TASK_COMPLETED') {
+        fetchLiveProfile(false);
+      }
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [isFocused, fetchLiveProfile]);
 
   // Dynamic Profile Completion Calculation (20% per key verified field)
   const completionScore = useMemo(() => {
     let score = 0;
     const target = userProfile || user;
-    if (!target) return 20;
+    if (!target) return 0;
     if (target.name && target.name.trim()) score += 20;
     if (target.phone && target.phone.trim()) score += 20;
     if (target.email && target.email.trim()) score += 20;
     if (target.avatar && target.avatar.trim()) score += 20;
     if (target.nationalId?.isUploaded || target.isVerified) score += 20;
-    return Math.min(100, Math.max(score, 20));
+    return Math.min(100, score);
   }, [userProfile, user]);
 
   // Toggle Service Provider Mode with Instant Backend Sync
@@ -233,11 +380,7 @@ export const UserProfileScreen = ({ navigation }) => {
       };
       input.click();
     } else {
-      const fallbackSample =
-        'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&auto=format&fit=crop&q=80';
-      compressImage(fallbackSample, 400, 0.8).then((comp) => {
-        saveAvatarToBackend(comp, onPicked);
-      });
+      setUploadingAvatar(false);
     }
   };
 
@@ -283,10 +426,15 @@ export const UserProfileScreen = ({ navigation }) => {
   };
 
   const activeUserName = userProfile?.name || user?.name || t('profile.defaultUserName');
-  const activeUserEmail = userProfile?.email || user?.email || 'user@khadamat.app';
-  const activeUserPhone = userProfile?.phone || user?.phone || '01000000000';
-  const activeRating = userProfile?.rating?.average || 4.9;
-  const activeReviewsCount = userProfile?.rating?.count || 28;
+  const activeUserEmail = userProfile?.email || user?.email || '';
+  const activeUserPhone = userProfile?.phone || user?.phone || '';
+  const activeRating = Number(userProfile?.rating?.average ?? user?.rating?.average) || 0;
+  const activeReviewsCount = Math.max(
+    Number(userProfile?.rating?.count ?? user?.rating?.count) || 0,
+    userReviews.length
+  );
+  const formattedRating = activeRating > 0 ? activeRating.toFixed(1) : '0.0';
+  const filledStarsCount = Math.round(activeRating);
 
   const ActionChevron = isRTL ? ChevronLeft : ChevronRight;
 
@@ -459,6 +607,14 @@ export const UserProfileScreen = ({ navigation }) => {
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchLiveProfile(true)}
+            tintColor={currentColors.primary}
+            colors={[currentColors.primary]}
+          />
+        }
       >
         {/* ===================================================================
             02. TOP PROFILE SUMMARY & COMPLETION CARD
@@ -498,13 +654,33 @@ export const UserProfileScreen = ({ navigation }) => {
               <Text style={[styles.userNameText, { textAlign: isRTL ? 'right' : 'left' }]} numberOfLines={1}>
                 {activeUserName}
               </Text>
-              <Text style={[styles.userSubtitleText, { textAlign: isRTL ? 'right' : 'left' }]} numberOfLines={1}>
-                {activeUserPhone}
-              </Text>
+              {activeUserPhone ? (
+                <Text style={[styles.userSubtitleText, { textAlign: isRTL ? 'right' : 'left' }]} numberOfLines={1}>
+                  {activeUserPhone}
+                </Text>
+              ) : null}
               <View style={[styles.ratingLinkBadge, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                <Star size={12} color={currentColors.status.rating} strokeWidth={2.2} />
+                <View style={[styles.starsInlineRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  {[1, 2, 3, 4, 5].map((starNum) => (
+                    <Star
+                      key={starNum}
+                      size={12}
+                      color={
+                        starNum <= filledStarsCount
+                          ? currentColors.status.rating
+                          : currentColors.borderStrong
+                      }
+                      fill={
+                        starNum <= filledStarsCount
+                          ? currentColors.status.rating
+                          : 'transparent'
+                      }
+                      strokeWidth={2}
+                    />
+                  ))}
+                </View>
                 <Text style={styles.ratingLinkText}>
-                  {activeRating} · {activeReviewsCount} {t('profile.reviewsUnit')}
+                  {formattedRating} · {activeReviewsCount} {t('profile.reviewsUnit')}
                 </Text>
               </View>
             </Pressable>
@@ -1346,23 +1522,25 @@ export const UserProfileScreen = ({ navigation }) => {
               </View>
 
               <View style={styles.statMetricCard}>
-                <Star size={22} color={currentColors.status.rating} fill={currentColors.status.rating} />
-                <Text style={styles.statMetricVal}>{activeRating}</Text>
-                <Text style={styles.statMetricLabel}>{t('profile.quickStatsRating')}</Text>
+                <Star size={22} color={currentColors.status.rating} fill={activeRating > 0 ? currentColors.status.rating : 'transparent'} />
+                <Text style={styles.statMetricVal}>{formattedRating}</Text>
+                <Text style={styles.statMetricLabel}>{t('profile.quickStatsRating')} ({activeReviewsCount})</Text>
               </View>
 
               <View style={styles.statMetricCard}>
                 <Clock size={22} color={currentColors.primaryDark} strokeWidth={2.2} />
                 <Text style={styles.statMetricVal}>
-                  {userProfile?.avgResponseMinutes ? `${userProfile.avgResponseMinutes} د` : '8 د'}
+                  {userProfile?.avgResponseMinutes
+                    ? `${userProfile.avgResponseMinutes} ${t('profile.minuteShort')}`
+                    : t('profile.notMeasuredYet')}
                 </Text>
-                <Text style={styles.statMetricLabel}>سرعة الاستجابة</Text>
+                <Text style={styles.statMetricLabel}>{t('profile.responseSpeedLabel')}</Text>
               </View>
 
               <View style={styles.statMetricCard}>
                 <TrendingUp size={22} color={currentColors.status.success} strokeWidth={2.2} />
                 <Text style={styles.statMetricVal}>
-                  {userProfile?.responseRate ? `${userProfile.responseRate}%` : '98%'}
+                  {userProfile?.responseRate ? `${userProfile.responseRate}%` : t('profile.notMeasuredYet')}
                 </Text>
                 <Text style={styles.statMetricLabel}>{t('profile.quickStatsResponseRate')}</Text>
               </View>
@@ -1373,13 +1551,13 @@ export const UserProfileScreen = ({ navigation }) => {
               onPress={() => setProviderStatsModalVisible(false)}
               accessibilityRole="button"
             >
-              <Text style={styles.providerDoneBtnText}>إغلاق</Text>
+              <Text style={styles.providerDoneBtnText}>{t('profile.closeBtn')}</Text>
             </Pressable>
           </View>
         </View>
       </Modal>
 
-      {/* 5. Public Profile Preview Modal */}
+      {/* 5. Public Profile & Live Reviews Preview Modal */}
       <Modal
         visible={publicProfileModalVisible}
         transparent={true}
@@ -1387,7 +1565,7 @@ export const UserProfileScreen = ({ navigation }) => {
         onRequestClose={() => setPublicProfileModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, styles.publicProfileModalCard]}>
             <View style={[styles.modalHeaderRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
               <Text style={styles.modalTitleText}>
                 {t('profile.publicProfileTitle')}
@@ -1401,40 +1579,142 @@ export const UserProfileScreen = ({ navigation }) => {
               </Pressable>
             </View>
 
-            <View style={styles.publicProfileCardInner}>
-              <View style={styles.publicAvatarBig}>
-                {userProfile?.avatar || user?.avatar ? (
-                  <Image
-                    source={{ uri: userProfile?.avatar || user?.avatar }}
-                    style={styles.publicAvatarBigImg}
-                  />
-                ) : (
-                  <User size={38} color={currentColors.primary} strokeWidth={2.2} />
-                )}
-              </View>
-              <Text style={styles.publicNameBig}>{activeUserName}</Text>
-              <Text style={styles.publicEmailSub}>{activeUserEmail}</Text>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.publicModalScrollContent}
+            >
+              <View style={styles.publicProfileCardInner}>
+                <View style={styles.publicAvatarBig}>
+                  {userProfile?.avatar || user?.avatar ? (
+                    <Image
+                      source={{ uri: userProfile?.avatar || user?.avatar }}
+                      style={styles.publicAvatarBigImg}
+                    />
+                  ) : (
+                    <User size={38} color={currentColors.primary} strokeWidth={2.2} />
+                  )}
+                </View>
+                <Text style={styles.publicNameBig}>{activeUserName}</Text>
+                {activeUserEmail ? (
+                  <Text style={styles.publicEmailSub}>{activeUserEmail}</Text>
+                ) : null}
 
-              <View style={styles.publicBadgeRow}>
-                <View style={styles.publicBadgePill}>
-                  <Star size={13} color={currentColors.status.rating} fill={currentColors.status.rating} />
-                  <Text style={styles.publicBadgeText}>
-                    {activeRating} ({activeReviewsCount} مراجعة موثقة)
+                <View style={styles.publicBadgeRow}>
+                  <View style={[styles.publicBadgePill, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <View style={[styles.starsInlineRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                      {[1, 2, 3, 4, 5].map((starNum) => (
+                        <Star
+                          key={starNum}
+                          size={13}
+                          color={
+                            starNum <= filledStarsCount
+                              ? currentColors.status.rating
+                              : currentColors.borderStrong
+                          }
+                          fill={
+                            starNum <= filledStarsCount
+                              ? currentColors.status.rating
+                              : 'transparent'
+                          }
+                        />
+                      ))}
+                    </View>
+                    <Text style={styles.publicBadgeText}>
+                      {formattedRating} ({activeReviewsCount} {t('profile.verifiedReviewsSuffix')})
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.publicBioText}>
+                  {editBio || t('profile.verifiedMemberBio')}
+                </Text>
+              </View>
+
+              {/* Real Reviews & Written Descriptions Section */}
+              <View style={styles.reviewsSectionBox}>
+                <View style={[styles.reviewsSectionHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <Text style={styles.reviewsSectionTitleText}>
+                    {t('profile.reviewsSectionTitle')} ({userReviews.length})
                   </Text>
                 </View>
-              </View>
 
-              <Text style={styles.publicBioText}>
-                {editBio || 'عضو معتمد في شبكة خدماتي المجتمعية، ملتزم بمعايير النزاهة وجودة التنفيذ وسرعة الاستجابة.'}
-              </Text>
-            </View>
+                {userReviews.length === 0 ? (
+                  <View style={styles.noReviewsBox}>
+                    <Text style={styles.noReviewsTitle}>{t('profile.noReviewsYet')}</Text>
+                    <Text style={styles.noReviewsSubtitle}>{t('profile.noReviewsDesc')}</Text>
+                  </View>
+                ) : (
+                  <View style={styles.reviewsListWrap}>
+                    {userReviews.map((rev, idx) => (
+                      <View
+                        key={String(rev.requestId || idx)}
+                        style={styles.reviewItemCard}
+                      >
+                        <View style={[styles.reviewItemHeader, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                          <Text style={styles.reviewAuthorName} numberOfLines={1}>
+                            {rev.reviewerName || t('profile.anonymousReviewer')}
+                          </Text>
+                          <View style={[styles.starsInlineRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                            {[1, 2, 3, 4, 5].map((sNum) => (
+                              <Star
+                                key={sNum}
+                                size={12}
+                                color={
+                                  sNum <= Number(rev.rating)
+                                    ? currentColors.status.rating
+                                    : currentColors.borderStrong
+                                }
+                                fill={
+                                  sNum <= Number(rev.rating)
+                                    ? currentColors.status.rating
+                                    : 'transparent'
+                                }
+                              />
+                            ))}
+                          </View>
+                        </View>
+
+                        {rev.requestTitle ? (
+                          <Text
+                            style={[styles.reviewRequestLabel, { textAlign: isRTL ? 'right' : 'left' }]}
+                            numberOfLines={1}
+                          >
+                            {rev.requestTitle}
+                          </Text>
+                        ) : null}
+
+                        {rev.comment ? (
+                          <Text
+                            style={[styles.reviewCommentBody, { textAlign: isRTL ? 'right' : 'left' }]}
+                          >
+                            {rev.comment}
+                          </Text>
+                        ) : null}
+
+                        {rev.createdAt ? (
+                          <Text
+                            style={[styles.reviewDateLabel, { textAlign: isRTL ? 'right' : 'left' }]}
+                          >
+                            {new Date(rev.createdAt).toLocaleDateString(locale === 'ar' ? 'ar-EG' : 'en-US', {
+                              year: 'numeric',
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            </ScrollView>
 
             <Pressable
               style={styles.providerDoneBtn}
               onPress={() => setPublicProfileModalVisible(false)}
               accessibilityRole="button"
             >
-              <Text style={styles.providerDoneBtnText}>إغلاق</Text>
+              <Text style={styles.providerDoneBtnText}>{t('profile.closeBtn')}</Text>
             </Pressable>
           </View>
         </View>
@@ -2706,5 +2986,93 @@ const createStyles = (colors) =>
       lineHeight: 18,
       maxWidth: 320,
       marginTop: spacing.xs,
+    },
+    starsInlineRow: {
+      alignItems: 'center',
+      gap: 2,
+    },
+    publicProfileModalCard: {
+      maxHeight: '86%',
+    },
+    publicModalScrollContent: {
+      gap: spacing.md,
+      paddingBottom: spacing.xs,
+    },
+    reviewsSectionBox: {
+      gap: spacing.sm,
+    },
+    reviewsSectionHeader: {
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    reviewsSectionTitleText: {
+      ...typography.bodyMedium,
+      color: colors.textPrimary,
+      fontWeight: '700',
+      fontSize: 14,
+    },
+    noReviewsBox: {
+      backgroundColor: colors.surfaceSecondary,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: spacing.md,
+      alignItems: 'center',
+      gap: 4,
+    },
+    noReviewsTitle: {
+      ...typography.bodyMedium,
+      color: colors.textPrimary,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    noReviewsSubtitle: {
+      ...typography.caption,
+      color: colors.textSecondary,
+      textAlign: 'center',
+      fontSize: 11.5,
+      lineHeight: 17,
+    },
+    reviewsListWrap: {
+      gap: spacing.sm,
+    },
+    reviewItemCard: {
+      backgroundColor: colors.surfaceSecondary,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: spacing.md,
+      gap: 4,
+    },
+    reviewItemHeader: {
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    reviewAuthorName: {
+      ...typography.bodyMedium,
+      color: colors.textPrimary,
+      fontWeight: '700',
+      fontSize: 13,
+      flex: 1,
+    },
+    reviewRequestLabel: {
+      ...typography.caption,
+      color: colors.primaryDark,
+      fontWeight: '600',
+      fontSize: 11.5,
+    },
+    reviewCommentBody: {
+      ...typography.body,
+      color: colors.textPrimary,
+      fontSize: 12.5,
+      lineHeight: 18,
+      marginTop: 2,
+    },
+    reviewDateLabel: {
+      ...typography.caption,
+      color: colors.textMuted,
+      fontSize: 10.5,
+      marginTop: 2,
     },
   });
