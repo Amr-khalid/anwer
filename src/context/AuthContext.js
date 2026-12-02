@@ -10,6 +10,7 @@ import React, {
   useRef,
   useEffect,
 } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { authService } from '../services/authService';
 import { api } from '../services/api';
 
@@ -41,12 +42,25 @@ export const AuthProvider = ({ children }) => {
   // Callback to execute after successful authentication
   const pendingActionRef = useRef(null);
 
-  // Load persisted session on initial mount
+  // Load persisted session on initial mount (Web localStorage & Native AsyncStorage)
   useEffect(() => {
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        const savedToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
-        const savedUser = window.localStorage.getItem(USER_STORAGE_KEY);
+    let mounted = true;
+    async function restoreSession() {
+      try {
+        let savedToken = null;
+        let savedUser = null;
+        if (typeof window !== 'undefined' && window.localStorage) {
+          savedToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+          savedUser = window.localStorage.getItem(USER_STORAGE_KEY);
+        } else {
+          const [tVal, uVal] = await Promise.all([
+            AsyncStorage.getItem(TOKEN_STORAGE_KEY),
+            AsyncStorage.getItem(USER_STORAGE_KEY),
+          ]);
+          savedToken = tVal;
+          savedUser = uVal;
+        }
+        if (!mounted) return;
         if (savedToken) {
           setToken(savedToken);
           api.setToken(savedToken);
@@ -54,8 +68,12 @@ export const AuthProvider = ({ children }) => {
         if (savedUser) {
           setUser(JSON.parse(savedUser));
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
+    restoreSession();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const saveSession = (userData, userToken) => {
@@ -72,6 +90,13 @@ export const AuthProvider = ({ children }) => {
         if (userData) {
           window.localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(userData));
         }
+      } else {
+        if (userToken) {
+          AsyncStorage.setItem(TOKEN_STORAGE_KEY, String(userToken)).catch(() => {});
+        }
+        if (userData) {
+          AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(userData)).catch(() => {});
+        }
       }
     } catch (e) {}
   };
@@ -84,6 +109,8 @@ export const AuthProvider = ({ children }) => {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.removeItem(TOKEN_STORAGE_KEY);
         window.localStorage.removeItem(USER_STORAGE_KEY);
+      } else {
+        AsyncStorage.multiRemove([TOKEN_STORAGE_KEY, USER_STORAGE_KEY]).catch(() => {});
       }
     } catch (e) {}
   };
@@ -185,6 +212,8 @@ export const AuthProvider = ({ children }) => {
       try {
         if (typeof window !== 'undefined' && window.localStorage) {
           window.localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(merged));
+        } else {
+          AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(merged)).catch(() => {});
         }
       } catch (e) {}
       return merged;
