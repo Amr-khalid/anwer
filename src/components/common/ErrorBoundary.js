@@ -35,10 +35,8 @@ export class ErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error, errorInfo) {
-    // Keep error logged for debugging without crashing UI
-    if (typeof window !== 'undefined' && window.console) {
-      window.console.warn('ErrorBoundary captured:', error, errorInfo);
-    }
+    // Always log full error to native console/Logcat for diagnostics
+    console.error('ErrorBoundary captured:', error?.message || error, error?.stack, errorInfo?.componentStack);
   }
 
   handleReload = () => {
