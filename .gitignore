@@ -19,6 +19,12 @@ web-build/
 **/.env
 .env*.local
 
+# Native generated build outputs
+android/
+ios/
+*.apk
+*.aab
+
 # Logs & OS files
 npm-debug.log*
 yarn-debug.log*
