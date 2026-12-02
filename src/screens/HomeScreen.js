@@ -13,7 +13,9 @@ import {
   TextInput,
   RefreshControl,
   Animated,
+  Easing,
   Modal,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -92,18 +94,7 @@ const BADGE_DOT_SIZE = 8;
 const BADGE_ICON_SIZE = 36;
 const BADGE_FONT_SIZE = 10;
 const CARD_PHOTO_HEIGHT = 120;
-const DIAGONAL_CARD_HEIGHT = 160;
-
-const CATEGORY_IMAGES = {
-  maintenance: 'https://images.unsplash.com/photo-1581244277943-fe4a9c777189?w=400&auto=format&fit=crop&q=80',
-  car: 'https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=400&auto=format&fit=crop&q=80',
-  car_repair: 'https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=400&auto=format&fit=crop&q=80',
-  roadside: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=500&auto=format&fit=crop&q=80',
-  cleaning: 'https://images.unsplash.com/photo-1581578731548-c64695cc6952?w=400&auto=format&fit=crop&q=80',
-  volunteering: 'https://images.unsplash.com/photo-1593113598332-cd288d649433?w=400&auto=format&fit=crop&q=80',
-  home: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=400&auto=format&fit=crop&q=80',
-  other: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=400&auto=format&fit=crop&q=80',
-};
+const DIAGONAL_CARD_HEIGHT = 164;
 
 const formatRelativeTime = (dateString, t) => {
   if (!dateString) return t('premiumHome.todayTag');
@@ -180,7 +171,7 @@ export const HomeScreen = ({ navigation }) => {
           requestService.getRequests({ status: 'open' }),
           notificationService.getNotifications({ userId: user?._id, phone: user?.phone }),
           messageService.getConversations({ userId: user?._id || user?.id, phone: user?.phone }),
-          offerService.getMyOffers(curUid || 'exec-1', curPhone),
+          curUid || curPhone ? offerService.getMyOffers(curUid, curPhone) : Promise.resolve([]),
         ]);
 
         if (notifRes.status === 'fulfilled' && notifRes.value) {
@@ -202,17 +193,20 @@ export const HomeScreen = ({ navigation }) => {
 
             return {
               id: String(ex._id || ex.id || idx + 1),
-              name: ex.name || t('chat.helperNameMock'),
+              name: ex.name || t('chat.helperRoleLabel'),
               category:
                 ex.craftsmanProfile?.professionLabelAr ||
                 (Array.isArray(ex.skills) && ex.skills[0]) ||
                 t('publishRequest.categoryMaintenance'),
               categoryKey: ex.craftsmanProfile?.profession || ex.category || 'home',
-              experience: `${t('premiumHome.expSuffix')} ${ex.completedTasksCount || ex.craftsmanProfile?.experienceYears || 5}`,
+              experience:
+                ex.completedTasksCount || ex.craftsmanProfile?.experienceYears
+                  ? `${t('premiumHome.expSuffix')} ${ex.completedTasksCount || ex.craftsmanProfile?.experienceYears}`
+                  : '',
               location: ex.location?.addressName || t('premiumHome.locationDefault'),
-              lat: hasValidCoords ? rawLat : 31.1107 + Math.sin((idx + 1) * 1.4) * 0.009,
-              lng: hasValidCoords ? rawLng : 30.9388 + Math.cos((idx + 1) * 1.4) * 0.011,
-              rating: String(Number(ex.rating?.average || 4.8).toFixed(1)),
+              lat: hasValidCoords ? rawLat : null,
+              lng: hasValidCoords ? rawLng : null,
+              rating: Number(ex.rating?.average) > 0 ? String(Number(ex.rating.average).toFixed(1)) : '',
               reviews: String(ex.rating?.count || 0),
               availability: ex.isOnline !== false ? 'online' : 'booking',
               avatar: ex.avatar || '',
@@ -310,7 +304,7 @@ export const HomeScreen = ({ navigation }) => {
               ),
               rawVoiceNote: r.voiceNote || null,
               voiceTranscription: r.voiceTranscription || '',
-              securityPin: r.securityPin || '4821',
+              securityPin: r.securityPin || '',
               requesterAvatar: r.requesterAvatar || r.requester?.avatar || '',
               requesterName:
                 r.requesterName ||
@@ -396,23 +390,23 @@ export const HomeScreen = ({ navigation }) => {
       myOfferStatus: item.myOfferStatus || null,
       isAcceptedByMe: Boolean(item.isAcceptedByMe),
       date: item.createdAt ? new Date(item.createdAt).toLocaleDateString('ar-EG') : t('premiumHome.todayTag'),
-      helperName: item.requesterName || t('chat.helperNameMock'),
+      helperName: item.requesterName || t('orderDetails.requesterLabel'),
       helperAvatar: item.requesterAvatar || '',
       requesterName: item.requesterName || t('orderDetails.requesterLabel'),
       requesterPhone: item.requesterPhone || '',
       requesterId: item.requesterId || '',
       isOwnRequest: Boolean(item.isOwnRequest),
-      rating: '5.0',
-      price: `${item.budgetMin || 100} - ${item.budgetMax || 250}`,
-      budgetMin: item.budgetMin || 100,
-      budgetMax: item.budgetMax || 250,
+      rating: item.rating || '',
+      price: `${item.budgetMin || 0} - ${item.budgetMax || 0}`,
+      budgetMin: item.budgetMin || 0,
+      budgetMax: item.budgetMax || 0,
       lat: item.lat,
       lng: item.lng,
-      distanceKm: '1.2',
-      durationMin: '15',
+      distanceKm: item.distanceKm || '',
+      durationMin: item.durationMin || '',
       address: item.location || t('defaultAddress'),
-      securityPin: item.securityPin || '4821',
-      notes: item.description || t('orderDetails.defaultNotes'),
+      securityPin: item.securityPin || '',
+      notes: item.description || '',
       images: Array.isArray(item.images) && item.images.length > 0 ? item.images : (item.image ? [item.image] : []),
       voiceNote: item.rawVoiceNote || null,
       voiceTranscription: item.voiceTranscription || '',
@@ -827,175 +821,23 @@ export const HomeScreen = ({ navigation }) => {
 
         {/* ===================================================================
             04. DIAGONAL SPLIT ACTION RECTANGLE
-            High-contrast architectural diagonal split design:
-            - Top diagonal polygon in rich Emerald Green: "طلب خدمة" + "فوري"
-            - Bottom diagonal polygon in crisp Surface: "تصفح الطلبات" + "مباشر"
-            - Concise, punchy editorial text with zero clutter.
+            High-contrast architectural diagonal split design with smooth
+            GPU-driven color swap animation and guaranteed text contrast.
         ==================================================================== */}
-        <View style={styles.diagonalContainer}>
-          <View style={styles.diagonalCard}>
-            {/* Precision SVG Background with Dynamic Diagonal Slice */}
-            <Svg
-              key={colors.mode}
-              pointerEvents="none"
-              height="100%"
-              width="100%"
-              style={StyleSheet.absoluteFillObject}
-              viewBox="0 0 400 160"
-              preserveAspectRatio="none"
-            >
-              <Defs>
-                <LinearGradient
-                  id={`diagTopGrad-${colors.mode}`}
-                  x1="0%"
-                  y1="0%"
-                  x2="100%"
-                  y2="100%"
-                >
-                  <Stop
-                    offset="0%"
-                    stopColor={colors.diagonalTopDark}
-                  />
-                  <Stop
-                    offset="100%"
-                    stopColor={colors.diagonalTopBg}
-                  />
-                </LinearGradient>
-              </Defs>
-
-              {/* Bottom Surface Polygon */}
-              <Polygon
-                points={isRTL ? '0,68 400,92 400,160 0,160' : '0,92 400,68 400,160 0,160'}
-                fill={colors.diagonalBottomBg}
-              />
-
-              {/* Top Emerald Green Polygon with Dynamic Slant */}
-              <Polygon
-                points={isRTL ? '0,0 400,0 400,92 0,68' : '0,0 400,0 400,68 0,92'}
-                fill={`url(#diagTopGrad-${colors.mode})`}
-              />
-
-              {/* Crisp Angled Accent Dividing Line */}
-              <Line
-                x1="0"
-                y1={isRTL ? 68 : 92}
-                x2="400"
-                y2={isRTL ? 92 : 68}
-                stroke={colors.diagonalDivider}
-                strokeWidth="2"
-              />
-            </Svg>
-
-            {/* Top Slanted Half: طلب خدمة */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('premiumHome.diagonalRequestTitle')}
-              onPress={() =>
-                requireAuth(() => {
-                  setRequestPrefill(null);
-                  setCreateRequestVisible(true);
-                }, 'publish')
-              }
-              style={({ pressed }) => [
-                styles.diagonalHalfTop,
-                pressed && styles.diagonalHalfPressed,
-              ]}
-            >
-              <View
-                style={[
-                  styles.diagonalRow,
-                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
-                ]}
-              >
-                {/* Minimalist Punchy Title & Badge (No Icons) */}
-                <View
-                  style={[
-                    styles.diagonalTitleCol,
-                    {
-                      alignItems: isRTL ? 'flex-end' : 'flex-start',
-                      flexDirection: isRTL ? 'row-reverse' : 'row',
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.diagonalTitleTop,
-                      { textAlign: isRTL ? 'right' : 'left' },
-                    ]}
-                  >
-                    {t('premiumHome.diagonalRequestTitle')}
-                  </Text>
-                  <View style={styles.diagonalBadgeTop}>
-                    <Text style={styles.diagonalBadgeTextTop}>
-                      {t('premiumHome.diagonalRequestBadge')}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Circular Action Button (Backgroundless Clean Icon) */}
-                <View style={styles.diagonalActionBtnTop}>
-                  {isRTL ? (
-                    <ChevronLeftIcon size={18} color={colors.textInverse} />
-                  ) : (
-                    <ChevronRightIcon size={18} color={colors.textInverse} />
-                  )}
-                </View>
-              </View>
-            </Pressable>
-
-            {/* Bottom Slanted Half: تصفح الطلبات */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('premiumHome.diagonalBrowseTitle')}
-              onPress={scrollToRequests}
-              style={({ pressed }) => [
-                styles.diagonalHalfBottom,
-                pressed && styles.diagonalHalfPressed,
-              ]}
-            >
-              <View
-                style={[
-                  styles.diagonalRow,
-                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
-                ]}
-              >
-                {/* Minimalist Punchy Title & Badge (No Icons) */}
-                <View
-                  style={[
-                    styles.diagonalTitleCol,
-                    {
-                      alignItems: isRTL ? 'flex-end' : 'flex-start',
-                      flexDirection: isRTL ? 'row-reverse' : 'row',
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.diagonalTitleBottom,
-                      { textAlign: isRTL ? 'right' : 'left' },
-                    ]}
-                  >
-                    {t('premiumHome.diagonalBrowseTitle')}
-                  </Text>
-                  <View style={styles.diagonalBadgeBottom}>
-                    <Text style={styles.diagonalBadgeTextBottom}>
-                      {t('premiumHome.diagonalBrowseBadge')}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Circular Action Button */}
-                <View style={styles.diagonalActionBtnBottom}>
-                  {isRTL ? (
-                    <ChevronLeftIcon size={16} color={colors.textPrimary} />
-                  ) : (
-                    <ChevronRightIcon size={16} color={colors.textPrimary} />
-                  )}
-                </View>
-              </View>
-            </Pressable>
-          </View>
-        </View>
+        <DiagonalSplitActionCard
+          colors={colors}
+          isRTL={isRTL}
+          isFocused={isFocused}
+          styles={styles}
+          t={t}
+          onRequestPress={() =>
+            requireAuth(() => {
+              setRequestPrefill(null);
+              setCreateRequestVisible(true);
+            }, 'publish')
+          }
+          onBrowsePress={scrollToRequests}
+        />
 
         {/* ===================================================================
             05. POPULAR SERVICES (4 MAIN CATEGORIES × 6 SUB-SERVICES EACH)
@@ -1272,6 +1114,7 @@ export const HomeScreen = ({ navigation }) => {
                 providers={liveProviders}
                 requests={visibleHomeMapRequests}
                 zoom={13}
+                loading={isLoadingRequests && availableRequests.length === 0 && liveProviders.length === 0}
               />
             </Pressable>
 
@@ -1354,36 +1197,27 @@ export const HomeScreen = ({ navigation }) => {
         >
           {/* Section Header Row */}
           <View style={[styles.latestRequestsHeaderRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <View style={[styles.latestRequestsTitleCol, { alignItems: isRTL ? 'flex-end' : 'flex-start' }]}>
-              <Text style={[styles.sectionHeading, { textAlign: isRTL ? 'right' : 'left' }]}>
+            <View
+              style={[
+                styles.latestRequestsTitleCol,
+                { flexDirection: isRTL ? 'row-reverse' : 'row' },
+              ]}
+            >
+              <Text
+                style={[styles.sectionHeading, { textAlign: isRTL ? 'right' : 'left' }]}
+                numberOfLines={1}
+              >
                 {t('premiumHome.latestRequestsHeading')}
               </Text>
+              {filteredRequests.length > 0 ? (
+                <View style={styles.requestsCountPill}>
+                  <Text style={styles.requestsCountPillText}>{filteredRequests.length}</Text>
+                </View>
+              ) : null}
             </View>
 
-            {/* Controls: Small button with text + Dedicated Filter button */}
+            {/* Controls: Refined View All CTA Pill + Filter Toggle */}
             <View style={[styles.headerControlsGroup, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              {/* "زر صغير جنبهم كلمه": View All CTA Pill */}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('premiumHome.viewAllRequestsBtn')}
-                onPress={() => navigation.navigate('RadarOffers')}
-                style={({ pressed }) => [
-                  styles.smallViewAllBtn,
-                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
-                  pressed && styles.smallViewAllBtnPressed,
-                ]}
-              >
-                <Text style={styles.smallViewAllBtnText}>
-                  {t('premiumHome.viewAllRequestsBtn')}
-                </Text>
-                {isRTL ? (
-                  <ChevronLeftIcon size={14} color={colors.textPrimary} />
-                ) : (
-                  <ChevronRightIcon size={14} color={colors.textPrimary} />
-                )}
-              </Pressable>
-
-              {/* "وزر فلتره": Circular 3-line Filter Button (matching top-right circle in screenshot) */}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('premiumHome.filterRequestsBtn')}
@@ -1395,9 +1229,29 @@ export const HomeScreen = ({ navigation }) => {
                 ]}
               >
                 <MenuBarsIcon
-                  size={18}
-                  color={showFilters ? colors.primary : colors.textPrimary}
+                  size={17}
+                  color={showFilters ? colors.primaryDark : colors.textSecondary}
                 />
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('premiumHome.viewAllRequestsBtn')}
+                onPress={() => navigation.navigate('RadarOffers')}
+                style={({ pressed }) => [
+                  styles.smallViewAllBtn,
+                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                  pressed && styles.smallViewAllBtnPressed,
+                ]}
+              >
+                <Text style={styles.smallViewAllBtnText} numberOfLines={1}>
+                  {t('premiumHome.viewAllRequestsBtn')}
+                </Text>
+                {isRTL ? (
+                  <ChevronLeftIcon size={15} color={colors.textPrimary} />
+                ) : (
+                  <ChevronRightIcon size={15} color={colors.textPrimary} />
+                )}
               </Pressable>
             </View>
           </View>
@@ -1497,6 +1351,10 @@ export const HomeScreen = ({ navigation }) => {
             </View>
           )}
         </View>
+
+
+
+        
       </ScrollView>
 
       {/* ===================================================================
@@ -1855,6 +1713,195 @@ export const HomeScreen = ({ navigation }) => {
 };
 
 /**
+ * High-contrast Diagonal Split Action Card with 60fps native-driver color swap.
+ * Renders two complete, self-contained atomic diagonal layers (background + high-contrast foreground)
+ * so Android hardware compositing keeps text and diagonal edges 100% sharp in every animation frame.
+ */
+const DiagonalSplitActionCard = React.memo(
+  ({ colors, isRTL, isFocused, styles, t, onRequestPress, onBrowsePress }) => {
+    const swapAnim = useRef(new Animated.Value(0)).current;
+    const [cardWidth, setCardWidth] = useState(360);
+    const useNative = Platform.OS !== 'web';
+
+    useEffect(() => {
+      if (!isFocused) {
+        swapAnim.stopAnimation();
+        return undefined;
+      }
+
+      const loop = Animated.loop(
+        Animated.sequence([
+          Animated.delay(2200),
+          Animated.timing(swapAnim, {
+            toValue: 1,
+            duration: 1100,
+            easing: Easing.inOut(Easing.cubic),
+            useNativeDriver: useNative,
+          }),
+          Animated.delay(2600),
+          Animated.timing(swapAnim, {
+            toValue: 0,
+            duration: 1100,
+            easing: Easing.inOut(Easing.cubic),
+            useNativeDriver: useNative,
+          }),
+        ])
+      );
+      loop.start();
+      return () => loop.stop();
+    }, [isFocused, swapAnim, useNative]);
+
+    const w = Math.max(240, cardWidth);
+    const h = DIAGONAL_CARD_HEIGHT;
+    const yLeft = isRTL ? 74 : 90;
+    const yRight = isRTL ? 90 : 74;
+    const topPoints = `0,0 ${w},0 ${w},${yRight} 0,${yLeft}`;
+    const bottomPoints = `0,${yLeft} ${w},${yRight} ${w},${h} 0,${h}`;
+
+    const renderHalfContent = (title, badge, isOnPrimary) => (
+      <View
+        style={[
+          styles.diagonalRow,
+          { flexDirection: isRTL ? 'row-reverse' : 'row' },
+        ]}
+      >
+        <View
+          style={[
+            styles.diagonalTitleCol,
+            {
+              alignItems: 'center',
+              flexDirection: isRTL ? 'row-reverse' : 'row',
+            },
+          ]}
+        >
+          <Text
+            style={[
+              isOnPrimary ? styles.diagonalTitleTop : styles.diagonalTitleBottom,
+              { textAlign: isRTL ? 'right' : 'left' },
+            ]}
+            numberOfLines={1}
+          >
+            {title}
+          </Text>
+          <View style={isOnPrimary ? styles.diagonalBadgeTop : styles.diagonalBadgeBottom}>
+            <Text style={isOnPrimary ? styles.diagonalBadgeTextTop : styles.diagonalBadgeTextBottom}>
+              {badge}
+            </Text>
+          </View>
+        </View>
+
+        <View style={isOnPrimary ? styles.diagonalActionBtnTop : styles.diagonalActionBtnBottom}>
+          {isRTL ? (
+            <ChevronLeftIcon
+              size={19}
+              color={isOnPrimary ? colors.textInverse : colors.primary}
+            />
+          ) : (
+            <ChevronRightIcon
+              size={19}
+              color={isOnPrimary ? colors.textInverse : colors.primary}
+            />
+          )}
+        </View>
+      </View>
+    );
+
+    const renderCompositeLayer = (topIsPrimary) => (
+      <View pointerEvents="none" style={styles.diagonalLayerFull}>
+        <Svg
+          width={w}
+          height={h}
+          viewBox={`0 0 ${w} ${h}`}
+          style={styles.diagonalSvgFill}
+        >
+          <Polygon
+            points={topPoints}
+            fill={topIsPrimary ? colors.diagonalTopBg : colors.diagonalBottomBg}
+          />
+          <Polygon
+            points={bottomPoints}
+            fill={topIsPrimary ? colors.diagonalBottomBg : colors.diagonalTopBg}
+          />
+          <Line
+            x1="0"
+            y1={yLeft}
+            x2={w}
+            y2={yRight}
+            stroke={colors.border}
+            strokeWidth="1.5"
+          />
+        </Svg>
+        <View style={styles.diagonalContentLayer}>
+          <View style={styles.diagonalHalfTop}>
+            {renderHalfContent(
+              t('premiumHome.diagonalRequestTitle'),
+              t('premiumHome.diagonalRequestBadge'),
+              topIsPrimary
+            )}
+          </View>
+          <View style={styles.diagonalHalfBottom}>
+            {renderHalfContent(
+              t('premiumHome.diagonalBrowseTitle'),
+              t('premiumHome.diagonalBrowseBadge'),
+              !topIsPrimary
+            )}
+          </View>
+        </View>
+      </View>
+    );
+
+    return (
+      <View style={styles.diagonalContainer}>
+        <View
+          style={styles.diagonalCard}
+          onLayout={(e) => {
+            const measured = Math.round(e?.nativeEvent?.layout?.width || 0);
+            if (measured > 120 && measured !== cardWidth) {
+              setCardWidth(measured);
+            }
+          }}
+        >
+          {/* Base Atomic State A: Top Primary / Bottom Surface */}
+          {renderCompositeLayer(true)}
+
+          {/* Animated Atomic State B: Top Surface / Bottom Primary */}
+          <Animated.View
+            pointerEvents="none"
+            renderToHardwareTextureAndroid={true}
+            needsOffscreenAlphaCompositing={true}
+            style={[styles.diagonalBgOverlay, { opacity: swapAnim }]}
+          >
+            {renderCompositeLayer(false)}
+          </Animated.View>
+
+          {/* Clean Transparent Interactive Touch Overlay */}
+          <View style={styles.diagonalFgLayer}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('premiumHome.diagonalRequestTitle')}
+              onPress={onRequestPress}
+              style={({ pressed }) => [
+                styles.diagonalHitHalf,
+                pressed && styles.diagonalHalfPressed,
+              ]}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('premiumHome.diagonalBrowseTitle')}
+              onPress={onBrowsePress}
+              style={({ pressed }) => [
+                styles.diagonalHitHalf,
+                pressed && styles.diagonalHalfPressed,
+              ]}
+            />
+          </View>
+        </View>
+      </View>
+    );
+  }
+);
+
+/**
  * Animated Shimmer/Pulse Skeleton Grid while live backend requests are loading
  */
 const RequestSkeletonGrid = ({ isRTL, styles }) => {
@@ -1917,7 +1964,7 @@ const RequestSkeletonGrid = ({ isRTL, styles }) => {
  */
 const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => {
   const hasPhoto = Boolean(item.image);
-  const initials = (item.requesterName || '?').trim().charAt(0).toUpperCase();
+  const isUrgent = item.urgency === 'immediate' || item.urgency === 'critical';
 
   return (
     <View style={styles.bentoCard}>
@@ -1927,7 +1974,7 @@ const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => 
         onPress={onPress}
         style={({ pressed }) => [pressed && styles.bentoCardPressed]}
       >
-      {/* Top Strip: Category Pill & Urgency / Media Indicators */}
+      {/* Top Strip: Subtle Category Tag & Urgent/Time Text */}
       <View style={[styles.cardTimeRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
         <View style={styles.cardCategoryPill}>
           <Text style={styles.cardCategoryText} numberOfLines={1}>
@@ -1935,25 +1982,15 @@ const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => 
           </Text>
         </View>
 
-        <View style={[styles.cardBadgesRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {item.hasVoice ? (
-            <View style={styles.cardMediaPill}>
-              <Mic size={10} color={colors.primary} strokeWidth={2.4} />
-            </View>
-          ) : null}
-          {item.photoCount > 0 ? (
-            <View style={styles.cardMediaPill}>
-              <Camera size={10} color={colors.primary} strokeWidth={2.4} />
-              <Text style={styles.cardMediaCount}>{item.photoCount}</Text>
-            </View>
-          ) : null}
-          {item.urgency === 'immediate' ? (
-            <View style={[styles.cardUrgencyBadge, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Zap size={10} color={colors.status.emergency} strokeWidth={2.4} />
-              <Text style={styles.cardUrgencyText}>{t('premiumHome.urgentTag')}</Text>
-            </View>
-          ) : null}
-        </View>
+        {isUrgent ? (
+          <Text style={styles.cardUrgencyText} numberOfLines={1}>
+            {t('premiumHome.urgentTag')}
+          </Text>
+        ) : (
+          <Text style={styles.cardTimeText} numberOfLines={1}>
+            {item.timeAgo}
+          </Text>
+        )}
       </View>
 
       {/* Title */}
@@ -1961,7 +1998,7 @@ const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => 
         {item.title}
       </Text>
 
-      {/* Description Excerpt */}
+      {/* Short Excerpt (only when no photo or brief context) */}
       {item.description ? (
         <Text
           style={[
@@ -1969,13 +2006,13 @@ const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => 
             hasPhoto && styles.cardExcerptShort,
             { textAlign: isRTL ? 'right' : 'left' },
           ]}
-          numberOfLines={hasPhoto ? 2 : 3}
+          numberOfLines={2}
         >
           {item.description}
         </Text>
       ) : null}
 
-      {/* Real Attached Problem Photo (shown only when real images exist) */}
+      {/* Attached Problem Photo */}
       {hasPhoto ? (
         <View style={styles.cardPhotoWrap}>
           <Image
@@ -1991,43 +2028,26 @@ const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => 
         </View>
       ) : null}
 
-      {/* Requester & Relative Time Strip */}
-      <View style={[styles.cardRequesterRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        <View style={[styles.cardMetaLeft, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {item.requesterAvatar ? (
-            <Image source={{ uri: item.requesterAvatar }} style={styles.cardRequesterMiniAvatar} />
-          ) : (
-            <View style={styles.cardRequesterMonogram}>
-              <Text style={styles.cardRequesterMonogramText}>{initials}</Text>
-            </View>
-          )}
-          <Text style={styles.cardRequesterName} numberOfLines={1}>
-            {item.requesterName}
-          </Text>
-        </View>
-        <Text style={styles.cardTimeText}>{item.timeAgo}</Text>
+      {/* Single Calm Location & Price Row */}
+      <View style={[styles.locationWrap, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        <MapPin size={11} color={colors.textMuted} strokeWidth={2} />
+        <Text
+          style={[styles.cardLocationText, { textAlign: isRTL ? 'right' : 'left' }]}
+          numberOfLines={1}
+        >
+          {item.location}
+        </Text>
       </View>
 
-      {/* Footer Row: Budget Pill, Live Offers Count & Location */}
       <View style={[styles.cardFooterRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        <View style={styles.budgetBadge}>
-          <Text style={styles.budgetText}>
-            {item.budgetMin}–{item.budgetMax} {t('publishRequest.currencyEgp')}
+        <Text style={styles.budgetText} numberOfLines={1}>
+          {item.budgetMin}–{item.budgetMax} {t('publishRequest.currencyEgp')}
+        </Text>
+        {isUrgent ? (
+          <Text style={styles.cardTimeText} numberOfLines={1}>
+            {item.timeAgo}
           </Text>
-        </View>
-        {item.offersCount > 0 ? (
-          <View style={styles.offersLivePill}>
-            <Text style={styles.offersLivePillText}>
-              {item.offersCount} {t('dashboard.offersReceived')}
-            </Text>
-          </View>
         ) : null}
-        <View style={[styles.locationWrap, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          <MapPin size={11} color={colors.textMuted} strokeWidth={2.2} />
-          <Text style={styles.cardLocationText} numberOfLines={1}>
-            {item.location}
-          </Text>
-        </View>
       </View>
       </Pressable>
 
@@ -2047,7 +2067,7 @@ const BentoCard = ({ item, onPress, onMakeOffer, t, styles, colors, isRTL }) => 
             pressed && styles.bentoCardPressed,
           ]}
         >
-          <Text style={styles.bentoMakeOfferBtnText}>
+          <Text style={styles.bentoAcceptedRouteBtnText}>
             {t('marketplace.openActiveRouteBtn')}
           </Text>
         </Pressable>
@@ -2258,7 +2278,7 @@ const createStyles = (colors) =>
     marginBottom: spacing.lg,
   },
   diagonalCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.diagonalBottomBg,
     borderRadius: 22,
     borderWidth: 1,
     borderColor: colors.border,
@@ -2269,22 +2289,43 @@ const createStyles = (colors) =>
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 1,
     shadowRadius: 8,
-    elevation: 2,
+    elevation: 3,
+  },
+  diagonalLayerFull: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  diagonalSvgFill: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  diagonalContentLayer: {
+    flex: 1,
+    justifyContent: 'space-between',
+  },
+  diagonalBgOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 2,
+  },
+  diagonalFgLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 10,
+  },
+  diagonalHitHalf: {
+    flex: 1,
   },
   diagonalHalfTop: {
-    height: 80,
+    flex: 1,
     paddingHorizontal: spacing.lg,
+    paddingBottom: 6,
     justifyContent: 'center',
-    zIndex: 2,
   },
   diagonalHalfBottom: {
-    height: 80,
+    flex: 1,
     paddingHorizontal: spacing.lg,
+    paddingTop: 6,
     justifyContent: 'center',
-    zIndex: 2,
   },
   diagonalHalfPressed: {
-    opacity: 0.85,
+    backgroundColor: colors.shadow,
   },
   diagonalRow: {
     flexDirection: 'row',
@@ -2328,8 +2369,8 @@ const createStyles = (colors) =>
     backgroundColor: colors.diagonalPlateWhite,
     borderWidth: 1,
     borderColor: colors.diagonalPlateBorder,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
     borderRadius: radius.full,
   },
   diagonalBadgeTextTop: {
@@ -2346,8 +2387,10 @@ const createStyles = (colors) =>
   },
   diagonalBadgeBottom: {
     backgroundColor: colors.primaryBg,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
     borderRadius: radius.full,
   },
   diagonalBadgeTextBottom: {
@@ -2816,10 +2859,30 @@ const createStyles = (colors) =>
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.sm,
+    gap: spacing.sm,
+    marginBottom: spacing.md,
   },
   latestRequestsTitleCol: {
     flex: 1,
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+  },
+  requestsCountPill: {
+    minWidth: 24,
+    height: 22,
+    paddingHorizontal: 7,
+    borderRadius: radius.full,
+    backgroundColor: colors.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  requestsCountPillText: {
+    ...typography.caption,
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textSecondary,
   },
   headerControlsGroup: {
     flexDirection: 'row',
@@ -2829,26 +2892,22 @@ const createStyles = (colors) =>
   smallViewAllBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
     backgroundColor: colors.surface,
-    paddingHorizontal: spacing.sm + 4,
+    paddingHorizontal: spacing.md,
     minHeight: TOUCH_TARGET,
     borderRadius: radius.full,
     borderWidth: 1,
-    borderColor: colors.cardBorderSubtle,
-    shadowColor: colors.shadowDark,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 1,
+    borderColor: colors.border,
   },
   smallViewAllBtnPressed: {
-    backgroundColor: colors.surfaceSecondary,
-    opacity: 0.8,
+    opacity: 0.78,
+    transform: [{ scale: 0.98 }],
   },
   smallViewAllBtnText: {
     ...typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '700',
     color: colors.textPrimary,
   },
@@ -2856,12 +2915,15 @@ const createStyles = (colors) =>
     width: TOUCH_TARGET,
     height: TOUCH_TARGET,
     borderRadius: radius.full,
-    backgroundColor: 'transparent',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   smallFilterBtnActive: {
-    backgroundColor: 'transparent',
+    backgroundColor: colors.primaryBg,
+    borderColor: colors.primaryBorder,
   },
 
   // Filter Chips Scroll
@@ -2914,12 +2976,15 @@ const createStyles = (colors) =>
     borderColor: colors.border,
     shadowColor: colors.shadowDark,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
+    shadowOpacity: 0.06,
     shadowRadius: 12,
     elevation: 2,
-    minHeight: 132,
+    minHeight: 140,
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 7,
+  },
+  bentoCardUrgent: {
+    borderColor: colors.status.emergencyBorder,
   },
   bentoCardPressed: {
     opacity: 0.88,
@@ -2998,19 +3063,17 @@ const createStyles = (colors) =>
     backgroundColor: colors.surfaceSecondary,
   },
   cardCategoryPill: {
-    backgroundColor: colors.primaryBg,
-    borderRadius: radius.full,
-    paddingHorizontal: 8,
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: radius.sm,
+    paddingHorizontal: 7,
     paddingVertical: 3,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-    maxWidth: '68%',
+    maxWidth: '66%',
   },
   cardCategoryText: {
     ...typography.caption,
     fontSize: 10.5,
-    fontWeight: '700',
-    color: colors.primaryDark,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
   cardPhotoWrap: {
     position: 'relative',
@@ -3146,21 +3209,15 @@ const createStyles = (colors) =>
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: spacing.xs,
-    paddingTop: spacing.xs,
+    paddingTop: spacing.xs + 2,
     borderTopWidth: 1,
     borderTopColor: colors.borderSubtle || colors.border,
     gap: 4,
   },
-  budgetBadge: {
-    backgroundColor: colors.primaryBg,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: radius.xs,
-  },
   budgetText: {
-    fontSize: 11,
+    fontSize: 12.5,
     fontWeight: '700',
-    color: colors.primaryDark,
+    color: colors.textPrimary,
   },
   offersLivePill: {
     backgroundColor: colors.status.successBg,
@@ -3177,10 +3234,12 @@ const createStyles = (colors) =>
     color: colors.status.success,
   },
   bentoMakeOfferBtn: {
-    marginTop: spacing.sm,
+    marginTop: spacing.xs,
     minHeight: spacing.minTouchTarget,
     borderRadius: radius.md,
-    backgroundColor: colors.primary,
+    backgroundColor: colors.primaryBg,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.sm,
@@ -3188,17 +3247,23 @@ const createStyles = (colors) =>
   bentoMakeOfferBtnText: {
     ...typography.caption,
     fontSize: 12,
-    fontWeight: '800',
-    color: colors.textInverse,
+    fontWeight: '700',
+    color: colors.primaryDark,
   },
   bentoAcceptedRouteBtn: {
-    marginTop: spacing.sm,
+    marginTop: spacing.xs,
     minHeight: spacing.minTouchTarget,
     borderRadius: radius.md,
     backgroundColor: colors.status.success,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.sm,
+  },
+  bentoAcceptedRouteBtnText: {
+    ...typography.caption,
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textInverse,
   },
   bentoPendingOfferPill: {
     marginTop: spacing.sm,
@@ -3237,14 +3302,15 @@ const createStyles = (colors) =>
   locationWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
-    flex: 1,
-    justifyContent: 'flex-end',
+    gap: 4,
+    width: '100%',
   },
   cardLocationText: {
+    ...typography.caption,
     fontSize: 11,
+    fontWeight: '600',
     color: colors.textSecondary,
-    flexShrink: 1,
+    flex: 1,
   },
   fullImageBottomCol: {
     gap: 4,
@@ -3286,16 +3352,16 @@ const createStyles = (colors) =>
   },
   cardTimeText: {
     ...typography.caption,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '500',
     color: colors.textMuted,
   },
   cardTitleText: {
-    ...typography.subtitle1,
-    fontSize: 14.5,
-    fontWeight: '800',
+    ...typography.h3,
+    fontSize: 14,
+    fontWeight: '700',
     color: colors.textPrimary,
-    lineHeight: 21,
+    lineHeight: 20,
     marginBottom: 2,
   },
   cardExcerptText: {
