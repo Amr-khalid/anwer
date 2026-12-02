@@ -31,7 +31,8 @@ router.post('/login', async (req, res) => {
         accountStatus: 'active',
         isVerified: true,
         skills: ['إدارة النظام', 'الطوارئ الميدانية'],
-        rating: { average: 5.0, count: 99 },
+        rating: { average: 0, count: 0 },
+        reviews: [],
       };
       const token = jwt.sign({ id: adminData._id, role: adminData.role }, JWT_SECRET, { expiresIn: '30d' });
       return res.json({ success: true, data: adminData, token, message: 'تم تسجيل الدخول بنجاح' });
@@ -80,8 +81,9 @@ router.post('/login', async (req, res) => {
         return res.status(401).json({ success: false, error: 'بيانات الدخول غير صحيحة، يرجى التحقق وإعادة المحاولة' });
       }
 
-      const userObj = user.toObject();
+      let userObj = user.toObject();
       delete userObj.password;
+      userObj = await hydrateUserRatingsAndReviews(userObj);
 
       const token = jwt.sign({ id: user._id, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
 
@@ -92,23 +94,9 @@ router.post('/login', async (req, res) => {
         message: 'تم تسجيل الدخول بنجاح',
       });
     } catch (dbErr) {
-      // Offline fallback
-      const safeName = loginId.includes('@') ? loginId.split('@')[0] : loginId;
-      const fallbackUser = {
-        _id: 'user-demo-' + Date.now(),
-        name: safeName || 'مستخدم خدماتي',
-        email: loginId.includes('@') ? loginId : `${loginId}@khadamat.app`,
-        phone: loginId.includes('@') ? '01000000000' : loginId,
-        role: 'both',
-        rating: { average: 4.9, count: 15 },
-        skills: ['صيانة', 'طوارئ سيارات', 'مساعد مجتمعي'],
-      };
-      const token = jwt.sign({ id: fallbackUser._id, role: fallbackUser.role }, JWT_SECRET, { expiresIn: '30d' });
-      return res.json({
-        success: true,
-        data: fallbackUser,
-        token,
-        message: 'تم تسجيل الدخول (وضع العمل المحلي السريع)',
+      return res.status(503).json({
+        success: false,
+        error: 'تعذر الاتصال بقاعدة البيانات حالياً، يرجى المحاولة بعد قليل',
       });
     }
   } catch (error) {
@@ -362,8 +350,13 @@ async function getOrCreateActiveUser(req) {
       userId = decoded.id;
     } catch (e) {}
   }
+  if (!userId && req.headers['x-user-id']) {
+    userId = String(req.headers['x-user-id']).trim();
+  }
 
-  // Handle Demo Super Admin session
+  if (!userId) return null;
+
+  // Handle Super Admin session
   if (userId === 'user-super-admin') {
     return {
       _id: 'user-super-admin',
@@ -373,7 +366,8 @@ async function getOrCreateActiveUser(req) {
       role: 'super_admin',
       accountStatus: 'active',
       isVerified: true,
-      rating: { average: 5.0, count: 99 },
+      rating: { average: 0, count: 0 },
+      reviews: [],
       skills: ['إدارة النظام', 'الطوارئ الميدانية'],
       sosContacts: [],
     };
@@ -391,47 +385,113 @@ async function getOrCreateActiveUser(req) {
     user = await UserModel.findById(userId);
   }
 
-  if (!user) {
-    user = await UserModel.findOne({ email: 'ahmed@khadamat.app' });
-    if (!user) {
-      user = await UserModel.create({
-        name: 'م. أحمد خالد السعيد',
-        email: 'ahmed@khadamat.app',
-        phone: '+20 100 234 5678',
-        password: 'password123_hash',
-        role: 'both',
-        isVerified: true,
-        kycStatus: 'verified',
-        isProviderMode: false,
-        skills: ['صيانة منزلية', 'طوارئ سيارات', 'إنقاذ ميداني'],
-        rating: { average: 4.9, count: 18 },
-        sosContacts: [
-          {
-            id: '1',
-            name: 'د. طارق السعيد (الأخ)',
-            phone: '+20 109 876 5432',
-            relation: 'أخ',
-          },
-          {
-            id: '2',
-            name: 'م. سارة محمود (الزوجة)',
-            phone: '+20 112 345 6789',
-            relation: 'زوجة',
-          },
-        ],
-      });
-    }
-  }
-
   return user;
 }
 
-// GET /api/auth/me - Get current user profile with SOS contacts & status
+// Compute live accurate rating & review list for a user from both User.reviews and rated Request docs
+async function hydrateUserRatingsAndReviews(userObj) {
+  if (!userObj || !userObj._id) return userObj;
+  const uid = String(userObj._id);
+  const uphone = userObj.phone ? String(userObj.phone).trim() : '';
+  const reviewsMap = new Map();
+
+  if (Array.isArray(userObj.reviews)) {
+    userObj.reviews.forEach((rv) => {
+      const key = rv.requestId ? String(rv.requestId) : String(rv._id || `${rv.rating}-${rv.createdAt}`);
+      reviewsMap.set(key, {
+        requestId: rv.requestId || '',
+        requestTitle: rv.requestTitle || '',
+        reviewerId: rv.reviewerId || '',
+        reviewerName: rv.reviewerName || '',
+        rating: Number(rv.rating) || 0,
+        comment: rv.comment || '',
+        createdAt: rv.createdAt || new Date(),
+      });
+    });
+  }
+
+  let completedCount = Number(userObj.completedTasksCount) || 0;
+  try {
+    await connectDB();
+    const orConds = [{ assignedExecutorId: uid }];
+    if (/^[0-9a-fA-F]{24}$/.test(uid)) {
+      orConds.push({ assignedExecutor: uid });
+    }
+    if (uphone) {
+      orConds.push({ assignedExecutorPhone: uphone });
+    }
+
+    const [ratedDocs, doneDocsCount] = await Promise.all([
+      RequestModel.find({
+        $or: orConds,
+        isRated: true,
+        rating: { $gte: 1 },
+      }).select('title rating review ratedAt createdAt requester requesterId requesterName executorRating'),
+      RequestModel.countDocuments({
+        $or: orConds,
+        status: 'completed',
+      }),
+    ]);
+
+    completedCount = Math.max(completedCount, doneDocsCount || 0);
+
+    ratedDocs.forEach((doc) => {
+      const docKey = String(doc._id);
+      const existing = reviewsMap.get(docKey);
+      reviewsMap.set(docKey, {
+        requestId: docKey,
+        requestTitle: doc.title || existing?.requestTitle || '',
+        reviewerId: String(doc.requesterId || doc.requester || existing?.reviewerId || ''),
+        reviewerName: doc.requesterName || existing?.reviewerName || '',
+        rating: Number(doc.rating || doc.executorRating?.score || 0),
+        comment: String(doc.review || doc.executorRating?.comment || existing?.comment || '').trim(),
+        createdAt: doc.ratedAt || doc.executorRating?.createdAt || doc.createdAt || existing?.createdAt || new Date(),
+      });
+    });
+  } catch (_) {}
+
+  const validReviews = Array.from(reviewsMap.values())
+    .filter((r) => Number(r.rating) >= 1)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const count = validReviews.length;
+  const sum = validReviews.reduce((acc, item) => acc + (Number(item.rating) || 0), 0);
+  const average = count > 0 ? Number((sum / count).toFixed(1)) : 0;
+
+  return {
+    ...userObj,
+    rating: { average, count },
+    reviews: validReviews,
+    completedTasksCount: completedCount,
+  };
+}
+
+// GET /api/auth/me - Get current user profile with real ratings, reviews & SOS contacts
 router.get('/me', async (req, res) => {
   try {
     const user = await getOrCreateActiveUser(req);
-    const userObj = user.toObject ? user.toObject() : user;
+    if (!user) {
+      return res.json({
+        success: true,
+        data: null,
+        unauthenticated: true,
+      });
+    }
+    let userObj = user.toObject ? user.toObject() : { ...user };
     if (userObj.password) delete userObj.password;
+
+    userObj = await hydrateUserRatingsAndReviews(userObj);
+
+    if (typeof user.save === 'function' && userObj.rating) {
+      const prevCount = Number(user.rating?.count) || 0;
+      const prevAvg = Number(user.rating?.average) || 0;
+      if (prevCount !== userObj.rating.count || prevAvg !== userObj.rating.average || (user.reviews?.length || 0) !== (userObj.reviews?.length || 0)) {
+        user.rating = userObj.rating;
+        user.reviews = userObj.reviews;
+        user.completedTasksCount = userObj.completedTasksCount;
+        user.save().catch(() => {});
+      }
+    }
 
     return res.json({
       success: true,
@@ -439,24 +499,10 @@ router.get('/me', async (req, res) => {
       source: 'mongodb',
     });
   } catch (error) {
-    // Fallback if DB momentarily unreachable
-    return res.json({
-      success: true,
-      data: {
-        _id: 'user-fallback',
-        name: 'م. أحمد خالد السعيد',
-        email: 'ahmed@khadamat.app',
-        phone: '+20 100 234 5678',
-        isVerified: true,
-        kycStatus: 'verified',
-        isProviderMode: false,
-        rating: { average: 4.9, count: 18 },
-        sosContacts: [
-          { id: '1', name: 'د. طارق السعيد (الأخ)', phone: '+20 109 876 5432' },
-          { id: '2', name: 'م. سارة محمود (الزوجة)', phone: '+20 112 345 6789' },
-        ],
-      },
-      source: 'fallback',
+    return res.status(503).json({
+      success: false,
+      data: null,
+      error: error.message || 'تعذر تحميل بيانات الحساب',
     });
   }
 });
